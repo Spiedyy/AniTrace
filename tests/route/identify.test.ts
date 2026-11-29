@@ -174,6 +174,31 @@ describe("visual identification", () => {
     expect(data.results[0]).toMatchObject({ malId: 22199, similarity: 0.93, matchedEpisode: 3 });
   });
 
+  it("keeps a trace.moe hit via AniList when Jikan is down", async () => {
+    const { url, ip } = nextIds();
+    vi.mocked(fetchTikTokVideo).mockResolvedValue(video());
+    vi.mocked(extractFrames).mockResolvedValue([FRAME]);
+    vi.mocked(searchByBuffer).mockResolvedValue({
+      frameCount: 1,
+      error: "",
+      result: [{ anilist: 20613, filename: "akame.mkv", episode: 3, from: 1, to: 2, similarity: 0.93, video: "", image: "" }],
+    });
+    vi.mocked(getMediaByAnilistId).mockResolvedValue({
+      idMal: 22199,
+      title: { romaji: "Akame ga Kill!", english: "Akame ga Kill!", native: "アカメが斬る!" },
+    });
+    // getAnimeById / searchAnimeByTitle return null (Jikan unreachable)
+
+    const data = await (await identify({ url }, ip)).json();
+    expect(data.results[0]).toMatchObject({
+      malId: 22199,
+      title: "Akame ga Kill!",
+      similarity: 0.93,
+      matchedEpisode: 3,
+      malUrl: "https://myanimelist.net/anime/22199",
+    });
+  });
+
   it("respects 'Not this anime' exclusions", async () => {
     const { url, ip } = nextIds();
     vi.mocked(fetchTikTokVideo).mockResolvedValue(video({ title: "Akame ga Kill best fight" }));

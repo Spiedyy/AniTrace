@@ -104,6 +104,41 @@ function mapAniListToAnimeResult(
 }
 
 /**
+ * Turn a trace.moe hit (AniList id) into an AnimeResult. Prefers Jikan details,
+ * but falls back to the AniList record so a visual match is not lost when
+ * Jikan is down. `titles` lists every known title, for hashtag corroboration.
+ */
+async function resolveTraceMoeMatch(
+  anilistId: number,
+  bestFilename: string,
+  bestResult: TraceMoeResult
+): Promise<{ animeResult: AnimeResult; titles: (string | null | undefined)[] } | null> {
+  const anilistMedia = await getMediaByAnilistId(anilistId);
+  let jikanAnime: JikanAnime | null = null;
+  if (anilistMedia?.idMal) jikanAnime = await getAnimeById(anilistMedia.idMal);
+
+  const anilistTitles = [anilistMedia?.title?.romaji, anilistMedia?.title?.english];
+  if (jikanAnime) {
+    return {
+      animeResult: mapJikanToAnimeResult(jikanAnime, bestResult),
+      titles: [jikanAnime.title, jikanAnime.title_english, ...anilistTitles],
+    };
+  }
+  if (anilistMedia?.idMal) {
+    const animeResult = mapAniListToAnimeResult(anilistMedia, bestResult);
+    if (animeResult) return { animeResult, titles: anilistTitles };
+  }
+  // No AniList record with a MAL id — last resort: search Jikan by title.
+  const fallbackTitle = anilistMedia?.title?.english ?? anilistMedia?.title?.romaji ?? bestFilename;
+  jikanAnime = await searchAnimeByTitle(fallbackTitle);
+  if (!jikanAnime) return null;
+  return {
+    animeResult: mapJikanToAnimeResult(jikanAnime, bestResult),
+    titles: [jikanAnime.title, jikanAnime.title_english, ...anilistTitles],
+  };
+}
+
+/**
  * Resolve a title to anime details — Jikan first, AniList fallback when MAL is down.
  */
 async function resolveAnimeByTitle(
@@ -714,40 +749,18 @@ async function runIdentify(tiktokUrl: string, excludeMalIds: number[]): Promise<
     for (const group of bestMatches.slice(0, 5)) {
       if (!hasTime(4_000)) break;
       try {
-        const anilistMedia = await getMediaByAnilistId(group.anilistId);
-        let jikanAnime: JikanAnime | null = null;
-
-        if (anilistMedia?.idMal) {
-          jikanAnime = await getAnimeById(anilistMedia.idMal);
-        }
-
-        // Fallback priority: AniList romaji → AniList english → trace.moe filename
-        if (!jikanAnime) {
-          const fallbackTitle =
-            anilistMedia?.title?.english ??
-            anilistMedia?.title?.romaji ??
-            group.bestFilename;
-          jikanAnime = await searchAnimeByTitle(fallbackTitle);
-        }
-
-        if (!jikanAnime || seenMalIds.has(jikanAnime.mal_id)) continue;
-        seenMalIds.add(jikanAnime.mal_id);
-
         const bestResult = group.results.reduce((best, r) =>
           r.similarity > best.similarity ? r : best
         );
-        const animeResult = mapJikanToAnimeResult(jikanAnime, bestResult);
+        const resolved = await resolveTraceMoeMatch(group.anilistId, group.bestFilename, bestResult);
+        if (!resolved || seenMalIds.has(resolved.animeResult.malId)) continue;
+        const { animeResult, titles } = resolved;
+        seenMalIds.add(animeResult.malId);
 
         // Check if TikTok hashtags corroborate this result
-        const hashtagMatch = titleMatchesHashtag(
-          titleHashtags,
-          jikanAnime.title,
-          jikanAnime.title_english,
-          anilistMedia?.title?.romaji,
-          anilistMedia?.title?.english
-        );
+        const hashtagMatch = titleMatchesHashtag(titleHashtags, ...titles);
         if (hashtagMatch) {
-          console.log(`[identify] Hashtag match for: ${jikanAnime.title}`);
+          console.log(`[identify] Hashtag match for: ${animeResult.title}`);
         }
 
         enriched.push({ animeResult, hashtagMatch });
@@ -770,36 +783,21 @@ async function runIdentify(tiktokUrl: string, excludeMalIds: number[]): Promise<
       for (const group of lowConfMatches.slice(0, 5)) {
         if (enriched.length >= 5 || !hasTime(2_000)) break;
         try {
-          const anilistMedia = await getMediaByAnilistId(group.anilistId);
-          let jikanAnime: JikanAnime | null = null;
-          if (anilistMedia?.idMal) jikanAnime = await getAnimeById(anilistMedia.idMal);
-          if (!jikanAnime) {
-            const fallbackTitle =
-              anilistMedia?.title?.english ??
-              anilistMedia?.title?.romaji ??
-              group.bestFilename;
-            jikanAnime = await searchAnimeByTitle(fallbackTitle);
-          }
-          if (!jikanAnime || seenMalIds.has(jikanAnime.mal_id)) continue;
-          const corroborated = titleMatchesHashtag(
-            titleHashtags,
-            jikanAnime.title,
-            jikanAnime.title_english,
-            anilistMedia?.title?.romaji,
-            anilistMedia?.title?.english
-          );
-          // In cover-only mode accept top candidates even without hashtag confirmation
-          // (no better visual source exists).
-          if (!corroborated && !coverOnly) continue;
-          seenMalIds.add(jikanAnime.mal_id);
           const bestResult = group.results.reduce((best, r) =>
             r.similarity > best.similarity ? r : best
           );
-          const animeResult = mapJikanToAnimeResult(jikanAnime, bestResult);
+          const resolved = await resolveTraceMoeMatch(group.anilistId, group.bestFilename, bestResult);
+          if (!resolved || seenMalIds.has(resolved.animeResult.malId)) continue;
+          const { animeResult, titles } = resolved;
+          const corroborated = titleMatchesHashtag(titleHashtags, ...titles);
+          // In cover-only mode accept top candidates even without hashtag confirmation
+          // (no better visual source exists).
+          if (!corroborated && !coverOnly) continue;
+          seenMalIds.add(animeResult.malId);
           // Boost displayed similarity: visual match + hashtag confirmation
           animeResult.similarity = Math.max(animeResult.similarity, 0.72);
           console.log(
-            `[identify] Hashtag-rescued: ${jikanAnime.title} ` +
+            `[identify] Hashtag-rescued: ${animeResult.title} ` +
             `(trace.moe ${(bestResult.similarity * 100).toFixed(1)}% → boosted)`
           );
           enriched.push({ animeResult, hashtagMatch: true });
