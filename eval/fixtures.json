@@ -1,8 +1,120 @@
 [
   {
-    "url": "https://www.tiktok.com/@REPLACE_ME/video/0000000000000000000",
+    "url": "https://www.tiktok.com/@melodyesa05/video/7691208572029472031",
     "expectedMalId": 0,
-    "tags": ["example", "edited"],
-    "note": "Example entry — entries with expectedMalId 0 are skipped. Copy it per TikTok. expectedMalId is the number in myanimelist.net/anime/<id>. Useful tags: plain, edited, mirrored, reaction, slideshow, text-overlay, colorgraded."
+    "tags": ["recommendation"],
+    "note": "TODO owner: 267 s video, caption has only generic hashtags. Fill acceptMalIds with the anime shown."
+  },
+  {
+    "url": "https://www.tiktok.com/@crunchyroll/video/7712572440391453965",
+    "expectedMalId": 59741,
+    "tags": ["plain"],
+    "note": "The Exiled Heavy Knight Knows How to Game the System (hashtag). Official Crunchyroll clip, 112 s."
+  },
+  {
+    "url": "https://www.tiktok.com/@lyn6ette/video/7712998894510050591",
+    "expectedMalId": 0,
+    "tags": ["edited"],
+    "note": "TODO owner: 17 s character edit, no title in caption."
+  },
+  {
+    "url": "https://www.tiktok.com/@leopaulreacts0/video/7702441955980102925",
+    "expectedMalId": 60597,
+    "acceptMalIds": [44406, 51898],
+    "tags": ["reaction"],
+    "note": "Spare Me, Great Lord! (Dawang Raoming), donghua. Season unverified: 3 (60597) assumed, seasons 1 and 2 also accepted."
+  },
+  {
+    "url": "https://www.tiktok.com/@introverted_senpai_/video/7702445088470846741",
+    "expectedMalId": 64084,
+    "tags": ["edited", "text-overlay"],
+    "note": "The World's Strongest Witch (hashtag)."
+  },
+  {
+    "url": "https://www.tiktok.com/@sekompaii/video/7696134472613383456",
+    "expectedMalId": 37999,
+    "acceptMalIds": [40591, 43608, 52198, 61903, 63212],
+    "tags": ["edited"],
+    "note": "Kaguya-sama (Shirogane Kei). Any season or film counts."
+  },
+  {
+    "url": "https://www.tiktok.com/@yakuzens/video/7696000761381276958",
+    "expectedMalId": 0,
+    "tags": ["edited"],
+    "note": "TODO owner: '#demvamps' / Lavinia — new anime, not found on AniList by that name."
+  },
+  {
+    "url": "https://www.tiktok.com/@jxctr0/video/7695789853212003606",
+    "expectedMalId": 61035,
+    "tags": ["edited"],
+    "note": "The Guy She Was Interested In Wasn't a Guy At All (Mitsuki/Aya)."
+  },
+  {
+    "url": "https://www.tiktok.com/@narufied/video/7694762885733453078",
+    "expectedMalId": 61035,
+    "tags": ["edited"],
+    "note": "The Guy She Was Interested In Wasn't a Guy At All (Mitsuki/Aya)."
+  },
+  {
+    "url": "https://www.tiktok.com/@aricyo52/video/7693994556580220181",
+    "expectedMalId": 0,
+    "tags": ["plain"],
+    "note": "TODO owner: '#demvamps' again — same anime as the yakuzens post."
+  },
+  {
+    "url": "https://www.tiktok.com/@rykujou/video/7686962603129752852",
+    "expectedMalId": 34620,
+    "acceptMalIds": [39846],
+    "tags": ["edited"],
+    "note": "YU-NO: A Girl Who Chants Love at the Bound of This World. Slowed-music edit."
+  },
+  {
+    "url": "https://www.tiktok.com/@ahrx50/photo/7686831024529100053",
+    "expectedMalId": 0,
+    "tags": ["slideshow", "recommendation"],
+    "note": "TODO owner: 13 slides, romance anime 2015–2026. Put the anime on the slides in acceptMalIds."
+  },
+  {
+    "url": "https://www.tiktok.com/@rogu3___/video/7682403287294807318",
+    "expectedMalId": 0,
+    "tags": ["edited"],
+    "note": "TODO owner: 56 s AMV, no title in caption."
+  },
+  {
+    "url": "https://www.tiktok.com/@crunchyroll/photo/7685792671197105438",
+    "expectedMalId": 0,
+    "tags": ["slideshow", "recommendation"],
+    "note": "TODO owner: Crunchyroll October lineup, 24 slides. Fill acceptMalIds or drop this fixture."
+  },
+  {
+    "url": "https://www.tiktok.com/@thesenpaianime/photo/7675928991265574162",
+    "expectedMalId": 0,
+    "tags": ["slideshow", "recommendation"],
+    "note": "TODO owner: 10 slides of underrated anime. Fill acceptMalIds."
+  },
+  {
+    "url": "https://www.tiktok.com/@erachi27/video/7679514681223957791",
+    "expectedMalId": 36027,
+    "tags": ["plain"],
+    "note": "King's Game / Ousama Game The Animation (hashtag). Tag unverified."
+  },
+  {
+    "url": "https://www.tiktok.com/@poeditsanime/video/7679198112317000982",
+    "expectedMalId": 37430,
+    "acceptMalIds": [39551, 53580, 59970, 41488],
+    "tags": ["edited", "text-overlay"],
+    "note": "That Time I Got Reincarnated as a Slime (Rimuru, Milim, Diablo). Any TV season counts."
+  },
+  {
+    "url": "https://www.tiktok.com/@mayuurih/video/7678584916124126484",
+    "expectedMalId": 64427,
+    "tags": ["plain"],
+    "note": "BEAT & MOTION (MAPPA, hashtag). Tag unverified."
+  },
+  {
+    "url": "https://www.tiktok.com/@yuki.nl/photo/7676541879323856161",
+    "expectedMalId": 0,
+    "tags": ["slideshow", "recommendation"],
+    "note": "TODO owner: 11 slides, generic hashtags. Fill acceptMalIds."
   }
 ]

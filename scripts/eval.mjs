@@ -36,7 +36,13 @@ const LIMIT = Number(arg("limit", "0")) || Infinity;
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 const fixtures = JSON.parse(await readFile(path.join(ROOT, "eval", "fixtures.json"), "utf8"))
-  .filter((f) => f.url && Number.isInteger(f.expectedMalId) && f.expectedMalId > 0)
+  .map((f) => ({
+    ...f,
+    // acceptMalIds: any of these counts as correct (franchises with several seasons,
+    // recommendation videos and slideshows that show several anime).
+    accept: [f.expectedMalId, ...(f.acceptMalIds ?? [])].filter((id) => Number.isInteger(id) && id > 0),
+  }))
+  .filter((f) => f.url && f.accept.length > 0)
   .filter((f) => !TAG || (f.tags ?? []).includes(TAG))
   .slice(0, LIMIT);
 
@@ -65,11 +71,12 @@ for (const [i, f] of fixtures.entries()) {
   }
   const ms = Date.now() - started;
   const ids = (data?.results ?? []).map((r) => r.malId);
-  const rank = ids.indexOf(f.expectedMalId);
+  const rank = ids.findIndex((id) => f.accept.includes(id));
   const row = {
     url: f.url,
     tags: f.tags ?? [],
     expectedMalId: f.expectedMalId,
+    acceptMalIds: f.accept,
     gotMalIds: ids,
     topTitle: data?.results?.[0]?.title ?? null,
     topSimilarity: data?.results?.[0]?.similarity ?? null,
@@ -83,7 +90,7 @@ for (const [i, f] of fixtures.entries()) {
   rows.push(row);
   const mark = row.top1 ? "✅" : row.top3 ? "🟡" : row.empty ? "⚪" : "❌";
   console.log(
-    `${String(i + 1).padStart(3)}. ${mark} ${(ms / 1000).toFixed(1)}s  expected ${f.expectedMalId}  got [${ids.join(", ")}]  ${row.topTitle ?? row.error ?? ""}`
+    `${String(i + 1).padStart(3)}. ${mark} ${(ms / 1000).toFixed(1)}s  expected ${f.accept.join("|")}  got [${ids.join(", ")}]  ${row.topTitle ?? row.error ?? ""}`
   );
 }
 
