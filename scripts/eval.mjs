@@ -21,6 +21,8 @@
  * Results are written to eval/results/<timestamp>.json so runs can be compared.
  */
 import { readFile, writeFile, mkdir } from "node:fs/promises";
+import http from "node:http";
+import https from "node:https";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -51,6 +53,36 @@ if (fixtures.length === 0) {
   process.exit(1);
 }
 
+/**
+ * POST JSON with node:http instead of fetch: Node's fetch gives up waiting for
+ * response headers after 300 s, while the server keeps working — the orphaned
+ * request then holds a concurrency slot and the next fixture gets a 503.
+ */
+function postJson(url, body, timeoutMs = 15 * 60_000) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(url);
+    const req = (u.protocol === "https:" ? https : http).request(
+      u,
+      { method: "POST", headers: { "Content-Type": "application/json" }, timeout: timeoutMs },
+      (res) => {
+        let text = "";
+        res.setEncoding("utf8");
+        res.on("data", (c) => (text += c));
+        res.on("end", () => {
+          try {
+            resolve({ status: res.statusCode ?? 0, data: JSON.parse(text) });
+          } catch {
+            resolve({ status: res.statusCode ?? 0, data: { success: false, results: [], error: text.slice(0, 200) } });
+          }
+        });
+      }
+    );
+    req.on("timeout", () => req.destroy(new Error(`client timeout after ${timeoutMs / 1000}s`)));
+    req.on("error", reject);
+    req.end(JSON.stringify(body));
+  });
+}
+
 console.log(`Evaluating ${fixtures.length} fixture(s) against ${BASE}\n`);
 
 const rows = [];
@@ -59,13 +91,7 @@ for (const [i, f] of fixtures.entries()) {
   let status = 0;
   let data = null;
   try {
-    const res = await fetch(`${BASE}/api/identify`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url: f.url }),
-    });
-    status = res.status;
-    data = await res.json();
+    ({ status, data } = await postJson(`${BASE}/api/identify`, { url: f.url }));
   } catch (err) {
     data = { success: false, results: [], error: String(err) };
   }
