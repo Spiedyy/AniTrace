@@ -1,4 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
+import { aiDailyBudget } from "@/lib/rate-limit";
 
 const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 
@@ -28,6 +29,10 @@ Rules:
  */
 export async function readAnimeNamesFromSlide(base64Image: string): Promise<string[]> {
   if (!process.env.ANTHROPIC_API_KEY) return [];
+  if (!aiDailyBudget.tryConsume()) {
+    console.warn("[ai-identify] Daily AI call budget reached — skipping slide text read");
+    return [];
+  }
   const base64Data = base64Image.replace(/^data:image\/[^;]+;base64,/, "");
   const mimeType = base64Image.startsWith("data:image/png") ? "image/png"
     : base64Image.startsWith("data:image/webp") ? "image/webp"
@@ -94,6 +99,10 @@ export async function identifyAnimeFromImages(
     return null;
   }
   if (base64Images.length === 0) return null;
+  if (!aiDailyBudget.tryConsume()) {
+    console.warn("[ai-identify] Daily AI call budget reached — skipping AI identification");
+    return null;
+  }
 
   // Use at most 8 frames — later timestamps and inset crops are sorted first
   const images = base64Images.slice(0, 8);

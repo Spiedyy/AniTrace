@@ -41,3 +41,9 @@ yarn-error.log*
 next-env.d.ts
 
 .vercel
+
+# local AI-assistant settings
+.claude/settings.local.json
+
+# eval run outputs (local)
+/eval/results/

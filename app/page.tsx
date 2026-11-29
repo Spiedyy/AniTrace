@@ -38,7 +38,9 @@ export default function Home() {
   const [debugImages, setDebugImages] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [isLoggedIn, setIsLoggedIn] = useState(false);
-  const [expandedIdx, setExpandedIdx] = useState<number | null>(null);
+  // Track the expanded card by MAL id, not list index — dismissing a card
+  // shifts indexes and used to expand the wrong card.
+  const [expandedMalId, setExpandedMalId] = useState<number | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [watchlistStateByMalId, setWatchlistStateByMalId] = useState<Record<number, WatchlistActionState>>({});
   const pendingUpdateRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -93,7 +95,7 @@ export default function Home() {
     setProgress(0);
     setDebugImages([]);
     setError(null);
-    setExpandedIdx(null);
+    setExpandedMalId(null);
 
     const stopProgress = startSearchProgress((pct, label) => {
       if (searchId !== activeSearchIdRef.current) return;
@@ -136,7 +138,7 @@ export default function Home() {
             return merged;
           });
           setPhase("results");
-          setExpandedIdx(excludeIds.length > 0 ? null : 0);
+          setExpandedMalId(excludeIds.length > 0 ? null : (data.results[0]?.malId ?? null));
         } else {
           if (excludeIds.length > 0) {
             // Retry with exclusions found nothing new — stay in results phase
@@ -145,7 +147,7 @@ export default function Home() {
           } else {
             setError(
               data.error ||
-                "No results found. Try a different video or upload a screenshot."
+                "No results found. Try a different TikTok link."
             );
             setPhase("error");
           }
@@ -452,8 +454,13 @@ export default function Home() {
             <div style={{ marginTop: "12px" }}>
               <motion.button
                 onClick={() => {
-                  setPhase("idle");
-                  setError(null);
+                  // Retry the same link; without one, go back to the empty state.
+                  if (url.trim()) {
+                    void runSearch(url.trim());
+                  } else {
+                    setPhase("idle");
+                    setError(null);
+                  }
                 }}
                 whileHover={{ scale: 1.03 }}
                 whileTap={{ scale: 0.97 }}
@@ -538,7 +545,7 @@ export default function Home() {
               <div
                 style={{ display: "flex", flexDirection: "column", gap: "12px" }}
               >
-                {visibleResults.map((anime, i) => (
+                {visibleResults.map((anime) => (
                   <ResultCard
                     key={anime.malId}
                     anime={anime}
@@ -546,9 +553,9 @@ export default function Home() {
                     onAddToList={handleAddToList}
                     watchlistActionState={watchlistStateByMalId[anime.malId] ?? "idle"}
                     onMarkIncorrect={handleMarkIncorrect}
-                    expanded={expandedIdx === i}
+                    expanded={expandedMalId === anime.malId}
                     onToggle={() =>
-                      setExpandedIdx(expandedIdx === i ? null : i)
+                      setExpandedMalId(expandedMalId === anime.malId ? null : anime.malId)
                     }
                   />
                 ))}

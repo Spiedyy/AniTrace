@@ -16,22 +16,12 @@ export function cookieOpts(maxAge: number) {
 
 // ── PKCE (plain method — only method MAL supports) ───────────────────────────
 
-/**
- * Generate PKCE verifier + state. When isPopup=true, the state is prefixed
- * with "p|" so the callback can identify the popup flow directly from the URL
- * parameter MAL echoes back — no separate cookie required.
- */
-export function generatePkce(isPopup = false): { verifier: string; challenge: string; state: string } {
+/** Generate PKCE verifier + CSRF state. The popup flow is tracked via COOKIE_POPUP. */
+export function generatePkce(): { verifier: string; challenge: string; state: string } {
   // 64 random bytes → 86 base64url chars (within 43-128 char spec)
   const verifier = crypto.randomBytes(64).toString("base64url");
-  const rand = crypto.randomBytes(16).toString("hex");
-  const state = isPopup ? `p|${rand}` : rand;
+  const state = crypto.randomBytes(16).toString("hex");
   return { verifier, challenge: verifier, state }; // plain: challenge === verifier
-}
-
-/** Returns true when the state was generated for a popup flow. */
-export function isPopupState(state: string): boolean {
-  return state.startsWith("p|");
 }
 
 // ── Build the MAL authorization URL ─────────────────────────────────────────
@@ -106,9 +96,13 @@ export function clearAuthCookies(response: NextResponse) {
 
 // ── Popup close page ─────────────────────────────────────────────────────────
 export function popupClosePage(success: boolean): NextResponse {
-  const script = success
-    ? `window.opener?.postMessage({type:"mal_auth",success:true},window.location.origin);window.close();`
-    : `window.opener?.postMessage({type:"mal_auth",success:false},window.location.origin);window.close();`;
+  // If there is no opener (popup cookie survived a redirect fallback, or the
+  // browser severed window.opener), send the user back to the app instead of
+  // leaving them on a page that can't close itself.
+  const fallback = success ? "/?login=success" : "/?error=auth_failed";
+  const script =
+    `if(window.opener){window.opener.postMessage({type:"mal_auth",success:${success}},window.location.origin);window.close();}` +
+    `else{window.location.replace(${JSON.stringify(fallback)});}`;
   const body = success ? "Connected! Closing…" : "Authentication failed. Closing…";
   const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${body}</title></head><body style="font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;background:#0d1117;color:#8b949e"><p>${body}</p><script>${script}</script></body></html>`;
   return new NextResponse(html, { headers: { "Content-Type": "text/html" } });

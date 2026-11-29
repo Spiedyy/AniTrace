@@ -44,9 +44,13 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
   }
 
-  const body = await request.json();
-  const { malId } = body;
-  if (!malId || typeof malId !== "number") {
+  let malId: unknown;
+  try {
+    ({ malId } = (await request.json()) as { malId?: unknown });
+  } catch {
+    return NextResponse.json({ error: "Invalid request body" }, { status: 400 });
+  }
+  if (typeof malId !== "number" || !Number.isInteger(malId) || malId <= 0) {
     return NextResponse.json({ error: "malId is required" }, { status: 400 });
   }
 

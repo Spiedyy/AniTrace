@@ -14,7 +14,26 @@ import {
 } from "@/lib/tiktok-comments";
 import { extractTitleCandidates } from "@/lib/title-parser";
 import type { AnimeResult, TraceMoeResult, IdentifyResponse } from "@/types";
-import { TIKTOK_URL_REGEX } from "@/lib/tiktok-url";
+import { errorResponse, parseIdentifyRequest } from "@/lib/identify-request";
+import { isSafeRemoteUrl } from "@/lib/safe-url";
+import {
+  MIN_SIMILARITY_SINGLE,
+  MIN_SIMILARITY_CONSENSUS,
+  extractHashtags,
+  titleMatchesHashtag,
+  getBestMatches,
+  getLowConfidenceMatches,
+  GENERIC_TAGS,
+  titleOverlap,
+  hashtagSearchQueries,
+} from "@/lib/matching";
+import {
+  getClientIp,
+  identifyGlobalLimiter,
+  identifyPerIpLimiter,
+  identifySlots,
+} from "@/lib/rate-limit";
+import { TtlCache, identifyCacheKey } from "@/lib/result-cache";
 
 export const maxDuration = 60;
 
@@ -23,40 +42,6 @@ const IDENTIFY_DEADLINE_MS = process.env.VERCEL ? 55_000 : 120_000;
 const MAX_TRACE_MOE_SEARCHES = process.env.VERCEL ? 8 : process.env.RENDER ? 12 : 36;
 /** Jikan sleep + fetch — reserve this much before starting a fallback batch. */
 const JIKAN_CALL_BUDGET_MS = 800;
-// TikTok clips often have text overlays and color grading that reduce trace.moe similarity by 5–10%.
-// Single frame needs good confidence; consensus across 2+ frames is more reliable.
-const MIN_SIMILARITY_SINGLE = 0.80;
-const MIN_SIMILARITY_CONSENSUS = 0.70;
-
-/** Extract hashtag words from a TikTok video title, lowercased and stripped of punctuation. */
-function extractHashtags(title: string): Set<string> {
-  const tags = new Set<string>();
-  for (const match of title.matchAll(/#([a-zA-Z0-9_]+)/g)) {
-    tags.add(match[1].toLowerCase().replace(/_/g, ""));
-  }
-  return tags;
-}
-
-/**
- * Returns true if any of the candidate title strings share a hashtag with the TikTok title.
- * Normalises by stripping spaces, punctuation, and lowercasing before comparing.
- */
-function titleMatchesHashtag(
-  hashtags: Set<string>,
-  ...candidateTitles: (string | null | undefined)[]
-): boolean {
-  if (hashtags.size === 0) return false;
-  for (const candidate of candidateTitles) {
-    if (!candidate) continue;
-    const norm = candidate.toLowerCase().replace(/[^a-z0-9]/g, "");
-    for (const tag of hashtags) {
-      if (norm.includes(tag) || tag.includes(norm.slice(0, Math.max(tag.length - 2, 4)))) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
 
 function mapJikanToAnimeResult(
   jikan: JikanAnime,
@@ -171,161 +156,6 @@ async function resolveAnimeByTitle(
   return null;
 }
 
-interface TraceMoeGroup {
-  anilistId: number;
-  results: TraceMoeResult[];
-  avgSimilarity: number;
-  /** Filename from the highest-similarity result — used as Jikan title-search fallback. */
-  bestFilename: string;
-}
-
-function getBestMatches(
-  allResults: TraceMoeResult[],
-  minSingle = MIN_SIMILARITY_SINGLE,
-  minConsensus = MIN_SIMILARITY_CONSENSUS
-): TraceMoeGroup[] {
-  const grouped = new Map<number, TraceMoeResult[]>();
-  for (const result of allResults) {
-    const existing = grouped.get(result.anilist) ?? [];
-    existing.push(result);
-    grouped.set(result.anilist, existing);
-  }
-
-  const groups: TraceMoeGroup[] = [];
-  for (const [anilistId, results] of grouped.entries()) {
-    const best = results.reduce((a, b) => (a.similarity > b.similarity ? a : b));
-    const avgSimilarity = results.reduce((s, r) => s + r.similarity, 0) / results.length;
-
-    const hasConsensus = results.length >= 2 && best.similarity >= minConsensus;
-    const isConfident = best.similarity >= minSingle;
-    if (!hasConsensus && !isConfident) continue;
-
-    groups.push({ anilistId, results, avgSimilarity, bestFilename: best.filename });
-  }
-
-  return groups.sort((a, b) => b.avgSimilarity - a.avgSimilarity);
-}
-
-/**
- * Generic TikTok hashtags that are NOT anime titles and must be skipped in
- * the hashtag-based MAL fallback to avoid false positives.
- */
-const GENERIC_TAGS = new Set([
-  "anime", "edit", "fyp", "foryou", "foryoupage", "viral", "trending",
-  "otaku", "manga", "tiktok", "animeedit", "animelover", "animetiktok",
-  "amv", "shorts", "iceberg", "top", "best", "recommended", "recommendation",
-  "underrated", "mustwatch", "watchlist", "tier", "tierlist", "clip", "clips",
-]);
-
-/**
- * Returns trace.moe matches that fell below the confidence thresholds
- * (50 %–80 % similarity band).  These are only surfaced when a TikTok hashtag
- * corroborates them — the visual + textual double-signal recovers the match.
- */
-function getLowConfidenceMatches(
-  allResults: TraceMoeResult[],
-  minSingle = MIN_SIMILARITY_SINGLE,
-  minConsensus = MIN_SIMILARITY_CONSENSUS,
-  absoluteMin = 0.45
-): TraceMoeGroup[] {
-  const grouped = new Map<number, TraceMoeResult[]>();
-  for (const result of allResults) {
-    const existing = grouped.get(result.anilist) ?? [];
-    existing.push(result);
-    grouped.set(result.anilist, existing);
-  }
-
-  const groups: TraceMoeGroup[] = [];
-  for (const [anilistId, results] of grouped.entries()) {
-    const best = results.reduce((a, b) => (a.similarity > b.similarity ? a : b));
-    const avgSimilarity = results.reduce((s, r) => s + r.similarity, 0) / results.length;
-
-    // Skip anything already accepted by getBestMatches at the effective thresholds
-    const hasConsensus = results.length >= 2 && best.similarity >= minConsensus;
-    const isConfident = best.similarity >= minSingle;
-    if (hasConsensus || isConfident) continue;
-    if (best.similarity < absoluteMin) continue;
-
-    groups.push({ anilistId, results, avgSimilarity, bestFilename: best.filename });
-  }
-
-  return groups.sort((a, b) => b.avgSimilarity - a.avgSimilarity);
-}
-
-/**
- * Returns true when the candidate meaningfully overlaps the Jikan anime title.
- * Requires a distinctive word match — common adjectives like "cute" alone are not enough.
- */
-function titleOverlap(candidate: string, jikanAnime: JikanAnime): boolean {
-  const WEAK_WORDS = new Set([
-    "cute", "pretty", "hot", "sexy", "beautiful", "funny", "sad", "good",
-    "great", "best", "bad", "girl", "boy", "love", "dark", "blood", "new",
-    "the", "and", "for", "with", "from", "this", "that", "she", "her", "him",
-  ]);
-
-  const words = candidate
-    .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, " ")
-    .split(/\s+/)
-    .filter((w) => w.length > 2 && !WEAK_WORDS.has(w));
-
-  if (words.length === 0) return false;
-
-  const haystack = [
-    jikanAnime.title,
-    jikanAnime.title_english,
-    ...(jikanAnime.title_synonyms ?? []),
-  ]
-    .filter(Boolean)
-    .join(" ")
-    .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, " ");
-
-  // Prefer longer distinctive tokens; one weak adjective must never pass.
-  const strong = words.filter((w) => w.length >= 4);
-  const pool = strong.length > 0 ? strong : words;
-  return pool.some((w) => haystack.includes(w));
-}
-
-/** Common Japanese particles that creators omit when smushing titles into hashtags. */
-const TITLE_PARTICLES = ["ga", "no", "wo", "wa", "to", "ni", "de", "mo", "ya", "of", "the"];
-
-/**
- * Build MAL/AniList search queries for a concatenated hashtag.
- * e.g. "akamegakill" → "akame ga kill", "killblue" → "kill blue"
- */
-function hashtagSearchQueries(tag: string, allowSplits: boolean): string[] {
-  if (!allowSplits || tag.length < 5) return [tag];
-
-  const particleQueries: string[] = [];
-  const splitQueries: string[] = [];
-  const lower = tag.toLowerCase();
-
-  // Particle re-insertion first: "akamegakill" → "akame ga kill"
-  for (const particle of TITLE_PARTICLES) {
-    let from = 2;
-    while (from < lower.length - particle.length - 1) {
-      const idx = lower.indexOf(particle, from);
-      if (idx < 0) break;
-      const before = tag.slice(0, idx);
-      const after = tag.slice(idx + particle.length);
-      if (before.length >= 2 && after.length >= 2) {
-        particleQueries.push(`${before} ${particle} ${after}`);
-      }
-      from = idx + 1;
-    }
-  }
-
-  // Single space splits: "killblue" → "kill blue"
-  if (tag.length <= 16) {
-    for (let i = 2; i <= tag.length - 2; i++) {
-      splitQueries.push(`${tag.slice(0, i)} ${tag.slice(i)}`);
-    }
-  }
-
-  return [...new Set([tag, ...particleQueries, ...splitQueries])];
-}
-
 async function tryTitleCandidate(
   text: string,
   likes: number,
@@ -348,36 +178,69 @@ async function tryTitleCandidate(
   };
 }
 
+/** Successful responses are cached for an hour so repeat shares cost nothing. */
+const identifyCache = new TtlCache<IdentifyResponse>(300, 60 * 60_000);
+
 export async function POST(request: NextRequest): Promise<Response> {
+  const parsed = await parseIdentifyRequest(request);
+  if (parsed instanceof Response) return parsed;
+  const { url, excludeMalIds } = parsed;
+
+  // Cache first: a hit is free, so it doesn't count against rate limits.
+  const cacheKey = identifyCacheKey(url, excludeMalIds);
+  const cached = identifyCache.get(cacheKey);
+  if (cached) {
+    console.log("[identify] Cache hit");
+    return Response.json(cached);
+  }
+
+  const ip = getClientIp(request.headers);
+  const perIp = identifyPerIpLimiter.check(`ip:${ip}`);
+  if (!perIp.ok) {
+    return errorResponse(429, "You've hit the search limit for now. Try again a bit later.", {
+      "Retry-After": String(perIp.retryAfter),
+    });
+  }
+  const global = identifyGlobalLimiter.check("global");
+  if (!global.ok) {
+    identifyPerIpLimiter.refund(`ip:${ip}`);
+    return errorResponse(503, "AniTrace is very busy right now. Please try again in a few minutes.", {
+      "Retry-After": String(global.retryAfter),
+    });
+  }
+
+  const release = await identifySlots.acquire(15_000);
+  if (!release) {
+    identifyPerIpLimiter.refund(`ip:${ip}`);
+    identifyGlobalLimiter.refund("global");
+    return errorResponse(503, "AniTrace is busy right now. Please try again in a moment.", {
+      "Retry-After": "10",
+    });
+  }
+
+  try {
+    const response = await runIdentify(url, excludeMalIds);
+    if (response.status === 200) {
+      const data = (await response.clone().json()) as IdentifyResponse;
+      // Only cache real answers — never transient failures or empty results.
+      if (data.success && data.results.length > 0) {
+        const { debugImages: _omit, ...cacheable } = data;
+        void _omit;
+        identifyCache.set(cacheKey, cacheable);
+      }
+    }
+    return response;
+  } finally {
+    release();
+  }
+}
+
+async function runIdentify(tiktokUrl: string, excludeMalIds: number[]): Promise<Response> {
   const startedAt = Date.now();
   const hasTime = (reserveMs = 0) =>
     Date.now() - startedAt < IDENTIFY_DEADLINE_MS - reserveMs;
 
   try {
-    const body = await request.json();
-    const { url: tiktokUrl, excludeMalIds: rawExclude } = body;
-    const excludeMalIds: number[] = Array.isArray(rawExclude)
-      ? rawExclude.filter((n: unknown) => typeof n === "number")
-      : [];
-
-    if (!tiktokUrl || typeof tiktokUrl !== "string") {
-      return Response.json(
-        { success: false, results: [], error: "URL is required" } satisfies IdentifyResponse,
-        { status: 400 }
-      );
-    }
-
-    if (!TIKTOK_URL_REGEX.test(tiktokUrl.trim())) {
-      return Response.json(
-        {
-          success: false,
-          results: [],
-          error: "Please provide a valid TikTok URL",
-        } satisfies IdentifyResponse,
-        { status: 400 }
-      );
-    }
-
     // Step 1: Fetch video info via TikWM
     let videoInfo;
     try {
@@ -587,7 +450,15 @@ export async function POST(request: NextRequest): Promise<Response> {
     // In that mode thresholds are relaxed because we have no better visual source.
     let coverOnly = false;
     const allTraceMoeResults: TraceMoeResult[] = [];
+    const IS_DEV = process.env.NODE_ENV === "development";
+    /** Every image sent to trace.moe — kept only in development (memory on Render). */
     const debugImages: string[] = [];
+    /** Slide/cover images for the AI fallback when no video frames exist (capped). */
+    const aiFallbackImages: string[] = [];
+    const recordSearchedImage = (dataUrl: string, forAi: boolean) => {
+      if (IS_DEV) debugImages.push(dataUrl);
+      if (forAi && aiFallbackImages.length < 8) aiFallbackImages.push(dataUrl);
+    };
     let extractedFrames: ExtractedFrame[] = [];
 
     // Declared here (before slideshow block) so both slideshow and video paths share them.
@@ -602,6 +473,10 @@ export async function POST(request: NextRequest): Promise<Response> {
 
     async function searchImageUrl(url: string, label: string) {
       if (!hasTime()) return;
+      if (!isSafeRemoteUrl(url)) {
+        console.warn(`[identify] (${label}) refusing unsafe image URL`);
+        return;
+      }
       try {
         const res = await fetch(url, { headers: BROWSER_HEADERS });
         console.log(`[identify] Fetch (${label}) status:`, res.status);
@@ -613,7 +488,7 @@ export async function POST(request: NextRequest): Promise<Response> {
           console.warn(`[identify] (${label}) invalid image — skipping trace.moe`);
           return;
         }
-        debugImages.push(`data:${mimeType};base64,${Buffer.from(bytes).toString("base64")}`);
+        recordSearchedImage(`data:${mimeType};base64,${Buffer.from(bytes).toString("base64")}`, true);
         const result = await searchByBuffer(bytes, mimeType);
         console.log(`[identify] (${label}) trace.moe results:`, result.result?.length ?? 0);
         if (result.result) allTraceMoeResults.push(...result.result);
@@ -633,6 +508,10 @@ export async function POST(request: NextRequest): Promise<Response> {
       for (let i = 0; i < videoInfo.images!.length; i++) {
         const slideUrl = videoInfo.images![i];
         const label = `slide ${i + 1}`;
+        if (!isSafeRemoteUrl(slideUrl)) {
+          console.warn(`[identify] (${label}) refusing unsafe slide URL`);
+          continue;
+        }
         try {
           const res = await fetch(slideUrl, { headers: BROWSER_HEADERS });
           if (!res.ok) { console.warn(`[identify] (${label}) fetch failed: ${res.status}`); continue; }
@@ -640,7 +519,7 @@ export async function POST(request: NextRequest): Promise<Response> {
           const buf = await res.arrayBuffer();
           const bytes = new Uint8Array(buf);
           const dataUrl = `data:${mimeType};base64,${Buffer.from(bytes).toString("base64")}`;
-          debugImages.push(dataUrl);
+          recordSearchedImage(dataUrl, true);
 
           // Step A: read text printed on the slide
           const slideTextNames = await readAnimeNamesFromSlide(dataUrl);
@@ -739,7 +618,7 @@ export async function POST(request: NextRequest): Promise<Response> {
       for (let i = 0; i < extractedFrames.length; i++) {
         if (quotaDepleted || !hasTime() || traceSearchCount >= MAX_TRACE_MOE_SEARCHES) break;
         const { base64: frame, variant, timestampSec } = extractedFrames[i];
-        debugImages.push(frame);
+        if (IS_DEV) debugImages.push(frame);
         const frameBytes = bytesFromDataUrl(frame);
         if (!frameBytes) {
           console.warn(`[identify] Frame ${i + 1} ${variant} — invalid JPEG, skipping`);
@@ -812,14 +691,10 @@ export async function POST(request: NextRequest): Promise<Response> {
 
     const devExtra = process.env.NODE_ENV === "development" ? { debugImages } : {};
 
-    if (allTraceMoeResults.length === 0) {
-      return Response.json({
-        success: true,
-        results: [],
-        error: "No anime found. The video may not contain recognizable anime footage.",
-        ...devExtra,
-      } satisfies IdentifyResponse);
-    }
+    // NOTE: no early return when trace.moe found nothing. Hashtag, comment and
+    // AI fallbacks below exist precisely for that case (quota out, outage,
+    // heavy edits), and slideshow text matches in `enriched` must survive.
+    // The final `enriched.length === 0` check returns the empty response.
 
     // Step 4: Group and rank matches.
     // When only a cover image was available (video download failed), relax thresholds:
@@ -1005,7 +880,7 @@ export async function POST(request: NextRequest): Promise<Response> {
     const aiFrameSource =
       !isSlideshow && extractedFrames.length > 0
         ? framesForAiIdentification(extractedFrames, 8)
-        : debugImages;
+        : aiFallbackImages;
 
     if (shouldRunAI && aiFrameSource.length > 0 && hasTime(7_000)) {
       console.log(

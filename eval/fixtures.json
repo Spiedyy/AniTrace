@@ -1,0 +1,8 @@
+[
+  {
+    "url": "https://www.tiktok.com/@REPLACE_ME/video/0000000000000000000",
+    "expectedMalId": 0,
+    "tags": ["example", "edited"],
+    "note": "Example entry — entries with expectedMalId 0 are skipped. Copy it per TikTok. expectedMalId is the number in myanimelist.net/anime/<id>. Useful tags: plain, edited, mirrored, reaction, slideshow, text-overlay, colorgraded."
+  }
+]

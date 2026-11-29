@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { generatePkce, buildAuthUrl, COOKIE_PKCE, cookieOpts } from "@/lib/mal-auth";
+import { generatePkce, buildAuthUrl, COOKIE_PKCE, COOKIE_POPUP, cookieOpts } from "@/lib/mal-auth";
 
 /**
  * GET /api/auth/mal
@@ -20,6 +20,11 @@ export async function GET() {
     JSON.stringify({ verifier: pkce.verifier, state: pkce.state }),
     cookieOpts(600)
   );
+
+  // A popup attempt may have set this before falling back to a redirect.
+  // If it survives, the callback would serve the popup-close page in the main
+  // tab and strand the user on "Connected! Closing…".
+  response.cookies.delete(COOKIE_POPUP);
 
   return response;
 }

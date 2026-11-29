@@ -1,0 +1,41 @@
+# AniTrace — review plan & status
+
+Handoff from a code review (Nov 2026). Read this, plus `AGENTS.md`, before changing code.
+`AGENTS.md` applies: this is Next.js 16 — check `node_modules/next/dist/docs/` before using Next APIs.
+
+## Context (from the owner)
+- Hosting: **Render free** (single instance, ~384 MB heap, sleeps after 15 min idle).
+- Users: currently just the owner; goal is growth + ads. Main flow: **sharing from the TikTok app on a phone** (iOS Shortcut / Android PWA share target).
+- Main pain: **edited clips are almost never identified** — results are wrong or "no anime found", sometimes even on unedited clips.
+- trace.moe: paid key. Claude: prepaid credit, ~1 cent per call, no auto-recharge — protect it.
+- "% match" must be **measured, not hardcoded**.
+- Cares about: GDPR, security, accessibility. In git. Dead code may be removed.
+
+## Done (first batch — verify it is committed)
+- `route.ts`: removed the early "No anime found" return when trace.moe is empty (fallbacks now run; slideshow text matches survive).
+- `lib/tiktok-url.ts`: accepts any `*.tiktok.com` subdomain (vt./vm./…), length cap, `isValidTikTokUrl`.
+- MAL login: popup opened synchronously (`MalLoginButton.tsx`); `/api/auth/mal` clears the stale popup cookie; `popupClosePage` falls back to navigating home without an opener.
+- `lib/rate-limit.ts`: per-IP (20/h), global (300/h), concurrency (2), Claude daily cap (150) — env-tunable. `lib/result-cache.ts`: 1 h cache of successful identify responses.
+- `lib/safe-url.ts` + ffmpeg `-protocol_whitelist`; streamed video download (80 MB cap); debug images dev-only; security headers in `next.config.ts`; stricter input validation (`lib/identify-request.ts`, watchlist).
+- Pure helpers moved to `lib/matching.ts` (unchanged logic). Dead code removed. `ShareFromTikTokTip.tsx` intentionally **kept** (to be rendered, see below).
+- Tests: Vitest (`pnpm test`, 88 tests). Eval: `pnpm eval` + `eval/fixtures.json`.
+- Open manual step: delete `lib/mal-oauth.ts` if it still exists (unused).
+
+## Rules for the next work
+1. First: `pnpm install`, `pnpm test`, then commit on a branch.
+2. **Get an eval baseline before changing any matching logic.** Fill `eval/fixtures.json` (20–30 real TikToks, tagged plain/edited/mirrored/reaction/slideshow), set `IDENTIFY_PER_IP_PER_HOUR=1000` and `IDENTIFY_GLOBAL_PER_HOUR=1000` in `.env.local`, restart `pnpm dev`, run `pnpm eval`. Re-run after each matching change and compare `eval/results/*.json`. Ask the owner before spending a lot of quota.
+3. Incremental changes, keep tests green, add tests for every fix. No big rewrites beyond what's listed.
+
+## Next batch (this month), in order
+1. **Frame sampling for edits** (`lib/frame-extractor.ts`): on Render only 3 timestamps × `full`/`bottomRight` are searched; `center` is never used (scene detection off). Add a 16:9 band crop of the 9:16 frame (`crop=iw:trunc(iw*9/32)*2:0:trunc((ih-iw*9/16)/4)*2`) and an `hflip` variant; use `["band","full","bandFlip"]` on constrained hosts and 5 timestamps. Measure with the eval.
+2. **Text proposes, video confirms** (+ measured %): text/hashtag/comment/AI candidates currently end the search with hardcoded similarity (0.70–0.93) and no visual check (`route.ts` early exits; `titleOverlap` passes on one 4+ letter word). Change to: resolve candidates via AniList (one query gives AniList id + `idMal` + display fields), verify with trace.moe **restricted to that anime** (confirm the `anilistID` search parameter in trace.moe's API docs first), accept with the measured similarity. Unverified candidates: `similarity: null`, `matchSource: "text"`, shown as "Suggested by comments" with no % badge, ranked below verified ones. Do this while splitting `route.ts` into `lib/identify/{candidates,verify,resolve,rank}.ts`.
+3. Comment candidates (`lib/tiktok-comments.ts`): plain replies and non-question threads are all marked `fromNamePattern: true`; `extractItsTitle` catches phrases like "it's so peak". Add a strength level.
+4. Performance: stop orphaned ffmpeg when an early exit answers (pass an `AbortSignal` into `extractFrames`); run trace.moe searches 2 at a time (check tier concurrency via `/me`); use Jikan `/anime/{id}` not `/full`; drop the duplicate strong-comment pass (step "5e-ii"); cap hashtag-split lookups.
+5. Slideshows: call Claude only for slides without a trace.moe hit, max 4 per post.
+6. UX: real progress via streamed stages (NDJSON) instead of the 45 s timer; "Add to Plan to Watch" visible on the card (logged out → "Log in to save", then complete after login); undo for "Not this anime" and an always-visible "Search again"; render `ShareFromTikTokTip` on iOS when not opened from a share.
+7. Accessibility: card header as `<button aria-expanded>`, labelled input with `inputMode="url"` (+ a Paste button), toast `role="status"` with wrapping, tertiary text `#71717a` for contrast, define `--color-background-tertiary` / `--color-bg-secondary` or reuse existing vars.
+8. GDPR: add `/privacy` naming processors (TikWM, trace.moe, Anthropic, Jikan/AniList, MAL, Render); log steps/counts only, not captions/comments. Before ads in the EU: a certified consent platform (CMP) and an updated CSP.
+9. E2E: Playwright with a mocked API on a mobile viewport (share `?url=` autostarts, dismiss/undo/search again, error retry, keyboard nav, axe check).
+
+## Later
+Render Starter once ads start (no cold starts); CMP + ads; Upstash only if multi-instance; wrap TikWM behind `lib/video-source.ts` so a second source can be added.

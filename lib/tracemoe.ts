@@ -11,32 +11,6 @@ function getHeaders(): Record<string, string> {
   return headers;
 }
 
-export async function searchByImageUrl(imageUrl: string): Promise<TraceMoeResponse> {
-  const url = `${BASE_URL}/search?url=${encodeURIComponent(imageUrl)}&cutBorders=true`;
-  const response = await fetch(url, { headers: getHeaders() });
-  if (!response.ok) {
-    throw new Error(`trace.moe request failed: ${response.status}`);
-  }
-  return response.json();
-}
-
-export async function searchByBase64(base64Image: string): Promise<TraceMoeResponse> {
-  // cutBorders must be a URL query parameter — the JSON body only accepts `image`.
-  const response = await fetch(`${BASE_URL}/search?cutBorders=true`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...getHeaders(),
-    },
-    body: JSON.stringify({ image: base64Image }),
-  });
-  if (!response.ok) {
-    const body = await response.text().catch(() => "");
-    throw new Error(`trace.moe request failed: ${response.status} — ${body}`);
-  }
-  return response.json();
-}
-
 /**
  * Send image bytes as multipart/form-data.
  * More reliable than base64 JSON when the MIME type is unknown or large.

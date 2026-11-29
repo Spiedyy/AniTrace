@@ -19,26 +19,15 @@ export default function MalLoginButton({
   useEffect(() => () => cleanupRef.current?.(), []);
 
   const handleLogin = useCallback(async () => {
-    // Fetch the MAL OAuth URL from our server — it also sets the PKCE cookie.
-    // We open the popup directly to MAL's domain so the browser never has to
-    // redirect through localhost, which Chrome blocks from popup contexts.
-    let malUrl: string;
-    try {
-      const res = await fetch("/api/auth/mal/url?popup=1");
-      if (!res.ok) throw new Error("failed");
-      ({ url: malUrl } = await res.json());
-    } catch {
-      // Network error — fall back to full-page redirect
-      window.location.href = "/api/auth/mal";
-      return;
-    }
-
+    // Open the popup synchronously inside the tap/click. Mobile Safari (and
+    // Chrome) block window.open() that runs after an `await`, which used to
+    // push every phone login into the redirect fallback.
     const w = 500, h = 720;
     const left = Math.round(window.screenX + (window.outerWidth - w) / 2);
     const top = Math.round(window.screenY + (window.outerHeight - h) / 2);
 
     const popup = window.open(
-      malUrl,
+      "",
       "mal_auth",
       `width=${w},height=${h},left=${left},top=${top},menubar=no,toolbar=no,location=yes,status=no,resizable=yes,scrollbars=yes`
     );
@@ -68,6 +57,20 @@ export default function MalLoginButton({
 
     cleanupRef.current = cleanup;
     window.addEventListener("message", onMessage);
+
+    // Fetch the MAL OAuth URL from our server (it also sets the PKCE cookie),
+    // then point the already-open popup at MAL's domain.
+    try {
+      const res = await fetch("/api/auth/mal/url?popup=1");
+      if (!res.ok) throw new Error("failed");
+      const { url: malUrl } = (await res.json()) as { url: string };
+      if (popup.closed) return;
+      popup.location.href = malUrl;
+    } catch {
+      cleanup();
+      popup.close();
+      window.location.href = "/api/auth/mal";
+    }
   }, [onLoginSuccess]);
 
   const buttonBase: React.CSSProperties = {

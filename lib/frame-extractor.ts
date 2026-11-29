@@ -1,9 +1,13 @@
 import { spawn } from "child_process";
-import { writeFile, readFile, rm, mkdir } from "fs/promises";
+import { readFile, rm, mkdir, stat } from "fs/promises";
+import { createWriteStream } from "fs";
+import { Readable, Transform } from "stream";
+import { pipeline } from "stream/promises";
 import { tmpdir } from "os";
 import path from "path";
 import crypto from "crypto";
 import { isValidSearchImage, TRACE_MOE_MAX_BYTES } from "@/lib/image-bytes";
+import { isSafeRemoteUrl } from "@/lib/safe-url";
 
 /** Low-memory / time-boxed hosts (Vercel functions, Render free). */
 const IS_CONSTRAINED = !!(process.env.VERCEL || process.env.RENDER);
@@ -58,12 +62,23 @@ function introSkipSeconds(duration: number): number {
   );
 }
 
+/** Prepended to every ffmpeg call (input options apply to the single -i). */
+export const FFMPEG_SAFE_ARGS = [
+  "-hide_banner",
+  "-protocol_whitelist", "file,http,https,tcp,tls,crypto",
+] as const;
+
+/** TikTok clips are short; anything larger is not a clip we want to process. */
+const MAX_VIDEO_BYTES = 80 * 1024 * 1024;
+
 async function spawnFfmpeg(
   args: string[],
   timeoutMs = IS_CONSTRAINED ? 15_000 : 60_000
 ): Promise<{ ok: boolean; stderr: string }> {
   return new Promise((resolve) => {
-    const child = spawn(ffmpegBin, args);
+    // Only the protocols we actually need. ffmpeg otherwise accepts file:,
+    // concat:, data: … and the input URLs come from a third party (TikWM).
+    const child = spawn(ffmpegBin, [...FFMPEG_SAFE_ARGS, ...args]);
     const stderrChunks: string[] = [];
     child.stderr?.on("data", (chunk: Buffer) => stderrChunks.push(chunk.toString()));
 
@@ -100,16 +115,38 @@ async function downloadVideo(url: string, dest: string): Promise<boolean> {
       console.warn(`[frame-extractor] Fetch ${res.status} for video URL`);
       return false;
     }
-    const bytes = Buffer.from(await res.arrayBuffer());
-    const contentType = res.headers.get("content-type") ?? "";
-    console.log(
-      `[frame-extractor] Downloaded ${bytes.length.toLocaleString()} bytes — ${contentType || "no content-type"}`
+    const declared = Number(res.headers.get("content-length") ?? 0);
+    if (declared > MAX_VIDEO_BYTES) {
+      console.warn(`[frame-extractor] Video too large (${declared} bytes) — skipping`);
+      return false;
+    }
+    if (!res.body) return false;
+
+    // Stream straight to disk instead of buffering the whole video in memory
+    // (Render free has a ~384 MB heap shared by concurrent searches).
+    let received = 0;
+    const limiter = new Transform({
+      transform(chunk: Buffer, _enc, cb) {
+        received += chunk.length;
+        if (received > MAX_VIDEO_BYTES) cb(new Error("video exceeds size limit"));
+        else cb(null, chunk);
+      },
+    });
+    await pipeline(
+      Readable.fromWeb(res.body as import("stream/web").ReadableStream),
+      limiter,
+      createWriteStream(dest)
     );
-    if (bytes.length < 100_000) {
+
+    const contentType = res.headers.get("content-type") ?? "";
+    const size = (await stat(dest)).size;
+    console.log(
+      `[frame-extractor] Downloaded ${size.toLocaleString()} bytes — ${contentType || "no content-type"}`
+    );
+    if (size < 100_000) {
       console.warn("[frame-extractor] File too small — likely an error page, not a video");
       return false;
     }
-    await writeFile(dest, bytes);
     return true;
   } catch (err) {
     console.warn("[frame-extractor] Fetch download error:", err);
@@ -382,7 +419,11 @@ export async function extractFrames(
   try {
     await mkdir(tmpDir, { recursive: true });
 
-    const urlsToTry = [videoUrl, ...altVideoUrls].filter(Boolean);
+    const urlsToTry = [videoUrl, ...altVideoUrls].filter((u) => {
+      if (isSafeRemoteUrl(u)) return true;
+      if (u) console.warn("[frame-extractor] Refusing unsafe video URL");
+      return false;
+    });
 
     let downloaded = false;
     for (const url of urlsToTry) {
