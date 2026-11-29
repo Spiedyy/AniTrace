@@ -13,6 +13,18 @@ interface ResultCardProps {
   onToggle: () => void;
 }
 
+/** Shown instead of a "% match" badge when the video didn't confirm the title. */
+export function suggestionLabel(source: AnimeResult["suggestedBy"]): string {
+  switch (source) {
+    case "hashtag": return "Suggested by hashtags";
+    case "caption": return "Suggested by caption";
+    case "comments": return "Suggested by comments";
+    case "ai": return "AI suggestion";
+    case "slide": return "Named on slide";
+    default: return "Suggestion";
+  }
+}
+
 function StarRating({ score }: { score: number }) {
   const stars = Math.round(score / 2);
   return (
@@ -200,9 +212,11 @@ export default function ResultCard({
               </p>
             </div>
             <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: "6px", flexShrink: 0 }}>
-              <Badge variant="success">
-                {Math.round(anime.similarity * 100)}% match
-              </Badge>
+              {anime.similarity != null ? (
+                <Badge variant="success">{Math.round(anime.similarity * 100)}% match</Badge>
+              ) : (
+                <Badge>{suggestionLabel(anime.suggestedBy)}</Badge>
+              )}
               <motion.button
                 onClick={(e) => {
                   e.stopPropagation();

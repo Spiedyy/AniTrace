@@ -15,10 +15,16 @@ function getHeaders(): Record<string, string> {
  * Send image bytes as multipart/form-data.
  * More reliable than base64 JSON when the MIME type is unknown or large.
  */
+export interface SearchOptions {
+  timeoutMs?: number;
+  /** Restrict the search to one anime (trace.moe `anilistID` filter) — used to verify a candidate. */
+  anilistId?: number;
+}
+
 export async function searchByBuffer(
   buffer: ArrayBuffer | Buffer | Uint8Array,
   mimeType: string,
-  timeoutMs = 8_000
+  { timeoutMs = 8_000, anilistId }: SearchOptions = {}
 ): Promise<TraceMoeResponse> {
   const bytes =
     buffer instanceof Buffer || buffer instanceof Uint8Array
@@ -35,7 +41,9 @@ export async function searchByBuffer(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(`${BASE_URL}/search?cutBorders=true`, {
+    const params = new URLSearchParams({ cutBorders: "1" });
+    if (anilistId) params.set("anilistID", String(anilistId));
+    const response = await fetch(`${BASE_URL}/search?${params}`, {
       method: "POST",
       headers: getHeaders(), // no Content-Type — let fetch set the multipart boundary
       body: form,

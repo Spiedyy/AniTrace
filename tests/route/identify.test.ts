@@ -11,11 +11,7 @@ vi.mock("@/lib/tracemoe", () => ({ searchByBuffer: vi.fn() }));
 vi.mock("@/lib/anilist", () => ({
   getMediaByAnilistId: vi.fn(async () => null),
   searchMediaByTitle: vi.fn(async () => null),
-}));
-vi.mock("@/lib/jikan", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/jikan")>()),
-  getAnimeById: vi.fn(async () => null),
-  searchAnimeByTitle: vi.fn(async () => null),
+  searchMediaPage: vi.fn(async () => []),
 }));
 vi.mock("@/lib/frame-extractor", () => ({
   extractFrames: vi.fn(async () => []),
@@ -34,31 +30,53 @@ vi.mock("@/lib/tiktok-comments", async (importOriginal) => ({
 import { POST } from "@/app/api/identify/route";
 import { fetchTikTokVideo } from "@/lib/tikwm";
 import { searchByBuffer } from "@/lib/tracemoe";
-import { searchAnimeByTitle, getAnimeById } from "@/lib/jikan";
-import { getMediaByAnilistId } from "@/lib/anilist";
+import { getMediaByAnilistId, searchMediaByTitle, searchMediaPage } from "@/lib/anilist";
 import { extractFrames } from "@/lib/frame-extractor";
 import { identifyAnimeFromImages, readAnimeNamesFromSlide } from "@/lib/ai-identify";
 import { fetchComments } from "@/lib/tiktok-comments";
+import type { TraceMoeResult } from "@/types";
 
 // A byte string that passes isValidSearchImage (JPEG magic, ≥400 bytes).
 const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(1200, 1)]);
-const FRAME = {
-  base64: `data:image/jpeg;base64,${JPEG.toString("base64")}`,
-  variant: "full" as const,
-  timestampSec: 5,
+// Video frames must be detailed enough not to count as near-blank (≥12 KB).
+const FRAME_JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(20_000, 1)]);
+const frame = (timestampSec: number, variant: "full" | "bottomRight" = "full", bytes = FRAME_JPEG) => ({
+  base64: `data:image/jpeg;base64,${bytes.toString("base64")}`,
+  variant,
+  timestampSec,
+});
+const FRAME = frame(5);
+
+const AKAME_MEDIA = {
+  id: 20613,
+  idMal: 22199,
+  title: { romaji: "Akame ga Kill!", english: "Akame ga Kill!", native: "アカメが斬る!" },
+  synonyms: [],
+  isAdult: false,
+  coverImage: { large: "https://s4.anilist.co/akame.jpg" },
+  description: "Night Raid.",
+  genres: ["Action"],
+  studios: { nodes: [{ name: "White Fox" }] },
+};
+const DEMON_SLAYER_MEDIA = {
+  id: 101922,
+  idMal: 38000,
+  title: { romaji: "Kimetsu no Yaiba", english: "Demon Slayer: Kimetsu no Yaiba", native: "鬼滅の刃" },
+  synonyms: [],
+  isAdult: false,
+};
+const ROMANCE_MEDIA = {
+  id: 139276,
+  idMal: 49830,
+  title: { romaji: "Taishou Roman", english: "Romance", native: "大正浪漫" },
+  synonyms: [],
+  isAdult: false,
 };
 
-const AKAME = {
-  mal_id: 22199,
-  title: "Akame ga Kill!",
-  title_english: "Akame ga Kill!",
-  title_synonyms: [],
-  rating: "R - 17+ (violence & profanity)",
-  url: "https://myanimelist.net/anime/22199",
-  images: { jpg: { image_url: "https://cdn.myanimelist.net/a.jpg" } },
-  genres: [{ name: "Action" }],
-  studios: [{ name: "White Fox" }],
-};
+const hit = (anilist: number, similarity: number, episode: number | null = 3): TraceMoeResult => ({
+  anilist, filename: "x.mkv", episode, from: 1, to: 2, similarity, video: "", image: "",
+});
+const tm = (...result: TraceMoeResult[]) => ({ frameCount: 1, error: "", result });
 
 let n = 0;
 function nextIds() {
@@ -91,11 +109,15 @@ function video(overrides: Record<string, unknown> = {}) {
   };
 }
 
+/** Open (unrestricted) trace.moe searches made so far. */
+const openSearchCount = () =>
+  vi.mocked(searchByBuffer).mock.calls.filter((c) => !c[2]?.anilistId).length;
+
 beforeEach(() => {
   vi.mocked(fetchTikTokVideo).mockReset();
   vi.mocked(searchByBuffer).mockReset().mockResolvedValue({ frameCount: 0, error: "", result: [] });
-  vi.mocked(searchAnimeByTitle).mockReset().mockResolvedValue(null);
-  vi.mocked(getAnimeById).mockReset().mockResolvedValue(null);
+  vi.mocked(searchMediaByTitle).mockReset().mockResolvedValue(null);
+  vi.mocked(searchMediaPage).mockReset().mockResolvedValue([]);
   vi.mocked(getMediaByAnilistId).mockReset().mockResolvedValue(null);
   vi.mocked(extractFrames).mockReset().mockResolvedValue([]);
   vi.mocked(identifyAnimeFromImages).mockReset().mockResolvedValue(null);
@@ -114,21 +136,22 @@ describe("regression: no early 'No anime found' when trace.moe is empty", () => 
     vi.mocked(fetchTikTokVideo).mockResolvedValue(video());
     vi.mocked(extractFrames).mockResolvedValue([FRAME]);
     vi.mocked(searchByBuffer).mockRejectedValue(new Error("trace.moe request failed: 402 — quota"));
-    vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 404 })));
     vi.mocked(identifyAnimeFromImages).mockResolvedValue({
       title: "Akame ga Kill!",
       alternativeTitles: [],
       confidence: "high",
       reasoning: "",
     });
-    vi.mocked(searchAnimeByTitle).mockResolvedValue(AKAME);
+    vi.mocked(searchMediaByTitle).mockResolvedValue(AKAME_MEDIA);
 
     const res = await identify({ url }, ip);
     const data = await res.json();
 
     expect(res.status).toBe(200);
-    expect(data.results.map((r: { malId: number }) => r.malId)).toEqual([22199]);
     expect(identifyAnimeFromImages).toHaveBeenCalled();
+    // Could not be checked against the video (quota) → a suggestion, not a "% match".
+    expect(data.results).toHaveLength(1);
+    expect(data.results[0]).toMatchObject({ malId: 22199, similarity: null, matchSource: "text", suggestedBy: "ai" });
   });
 
   it("keeps slideshow matches read from slide text when trace.moe finds nothing", async () => {
@@ -137,12 +160,13 @@ describe("regression: no early 'No anime found' when trace.moe is empty", () => 
       video({ images: ["https://p16.tiktokcdn.com/slide1.jpg"], duration: 0 })
     );
     vi.mocked(readAnimeNamesFromSlide).mockResolvedValue(["Akame ga Kill"]);
-    vi.mocked(searchAnimeByTitle).mockResolvedValue(AKAME);
+    vi.mocked(searchMediaByTitle).mockResolvedValue(AKAME_MEDIA);
 
     const data = await (await identify({ url }, ip)).json();
 
     expect(data.success).toBe(true);
     expect(data.results.map((r: { malId: number }) => r.malId)).toEqual([22199]);
+    expect(data.results[0]).toMatchObject({ similarity: null, suggestedBy: "slide" });
   });
 
   it("returns a friendly empty result when every method fails", async () => {
@@ -154,57 +178,99 @@ describe("regression: no early 'No anime found' when trace.moe is empty", () => 
   });
 });
 
-describe("visual identification", () => {
-  it("maps a confident trace.moe hit through AniList → Jikan", async () => {
+describe("text proposes, video confirms", () => {
+  it("confirms a hashtag with a trace.moe search restricted to that anime and shows the measured %", async () => {
     const { url, ip } = nextIds();
-    vi.mocked(fetchTikTokVideo).mockResolvedValue(video());
-    vi.mocked(extractFrames).mockResolvedValue([FRAME]);
-    vi.mocked(searchByBuffer).mockResolvedValue({
-      frameCount: 1,
-      error: "",
-      result: [{ anilist: 20613, filename: "akame.mkv", episode: 3, from: 1, to: 2, similarity: 0.93, video: "", image: "" }],
-    });
-    vi.mocked(getMediaByAnilistId).mockResolvedValue({
-      idMal: 22199,
-      title: { romaji: "Akame ga Kill!", english: "Akame ga Kill!", native: "アカメが斬る!" },
-    });
-    vi.mocked(getAnimeById).mockResolvedValue(AKAME);
+    vi.mocked(fetchTikTokVideo).mockResolvedValue(video({ title: "best fight #akamegakill #anime" }));
+    vi.mocked(extractFrames).mockResolvedValue([frame(5), frame(10)]);
+    vi.mocked(searchMediaPage).mockResolvedValue([AKAME_MEDIA]);
+    vi.mocked(searchByBuffer).mockResolvedValue(tm(hit(20613, 0.912, 7)));
 
     const data = await (await identify({ url }, ip)).json();
-    expect(data.results[0]).toMatchObject({ malId: 22199, similarity: 0.93, matchedEpisode: 3 });
-  });
 
-  it("keeps a trace.moe hit via AniList when Jikan is down", async () => {
-    const { url, ip } = nextIds();
-    vi.mocked(fetchTikTokVideo).mockResolvedValue(video());
-    vi.mocked(extractFrames).mockResolvedValue([FRAME]);
-    vi.mocked(searchByBuffer).mockResolvedValue({
-      frameCount: 1,
-      error: "",
-      result: [{ anilist: 20613, filename: "akame.mkv", episode: 3, from: 1, to: 2, similarity: 0.93, video: "", image: "" }],
-    });
-    vi.mocked(getMediaByAnilistId).mockResolvedValue({
-      idMal: 22199,
-      title: { romaji: "Akame ga Kill!", english: "Akame ga Kill!", native: "アカメが斬る!" },
-    });
-    // getAnimeById / searchAnimeByTitle return null (Jikan unreachable)
-
-    const data = await (await identify({ url }, ip)).json();
+    expect(data.results).toHaveLength(1);
     expect(data.results[0]).toMatchObject({
       malId: 22199,
-      title: "Akame ga Kill!",
-      similarity: 0.93,
-      matchedEpisode: 3,
-      malUrl: "https://myanimelist.net/anime/22199",
+      similarity: 0.912,
+      matchSource: "verified",
+      suggestedBy: "hashtag",
+      matchedEpisode: 7,
+      imageUrl: "https://s4.anilist.co/akame.jpg",
     });
+    expect(searchByBuffer).toHaveBeenCalledTimes(1); // confirmed on the first frame → stop
+    expect(vi.mocked(searchByBuffer).mock.calls[0][2]).toEqual({ anilistId: 20613 });
+    expect(identifyAnimeFromImages).not.toHaveBeenCalled();
+  });
+
+  it("drops a comment suggestion the video contradicts (the 'romance' → Romance case)", async () => {
+    const { url, ip } = nextIds();
+    vi.mocked(fetchTikTokVideo).mockResolvedValue(video());
+    vi.mocked(extractFrames).mockResolvedValue([frame(5)]);
+    vi.mocked(fetchComments).mockResolvedValue([{ id: "1", text: "name: Romance", likes: 7050, replyCount: 0 }]);
+    vi.mocked(searchMediaByTitle).mockResolvedValue(ROMANCE_MEDIA);
+    // Restricted search: trace.moe knows the anime, but the frame looks nothing like it.
+    vi.mocked(searchByBuffer).mockImplementation(async (_b, _m, opts) =>
+      opts?.anilistId ? tm(hit(139276, 0.62)) : tm()
+    );
+
+    const data = await (await identify({ url }, ip)).json();
+    expect(vi.mocked(searchByBuffer).mock.calls.some((c) => c[2]?.anilistId === 139276)).toBe(true);
+    expect(data.results).toEqual([]);
+  });
+
+  it("ranks an unconfirmed hashtag above a single-frame visual hit, and never invents a %", async () => {
+    const { url, ip } = nextIds();
+    vi.mocked(fetchTikTokVideo).mockResolvedValue(video({ title: "aura #akamegakill" }));
+    vi.mocked(extractFrames).mockResolvedValue([frame(5), frame(10)]);
+    vi.mocked(searchMediaPage).mockResolvedValue([AKAME_MEDIA]);
+    // Restricted search finds nothing (e.g. too new for trace.moe's index);
+    // open search finds Demon Slayer on one frame only.
+    vi.mocked(searchByBuffer).mockImplementation(async (_b, _m, opts) => {
+      if (opts?.anilistId) return tm();
+      return openSearchCount() === 1 ? tm(hit(101922, 0.815)) : tm();
+    });
+    vi.mocked(getMediaByAnilistId).mockResolvedValue(DEMON_SLAYER_MEDIA);
+
+    const data = await (await identify({ url }, ip)).json();
+    expect(data.results.map((r: { malId: number }) => r.malId)).toEqual([22199, 38000]);
+    expect(data.results[0]).toMatchObject({ similarity: null, matchSource: "text", suggestedBy: "hashtag" });
+    expect(data.results[1]).toMatchObject({ similarity: 0.815, matchSource: "visual" });
+    // A creator hashtag is waiting → no Claude call
+    expect(identifyAnimeFromImages).not.toHaveBeenCalled();
   });
 
   it("respects 'Not this anime' exclusions", async () => {
     const { url, ip } = nextIds();
-    vi.mocked(fetchTikTokVideo).mockResolvedValue(video({ title: "Akame ga Kill best fight" }));
-    vi.mocked(searchAnimeByTitle).mockResolvedValue(AKAME);
+    vi.mocked(fetchTikTokVideo).mockResolvedValue(video({ title: "Akame ga Kill best fight #akamegakill" }));
+    vi.mocked(searchMediaByTitle).mockResolvedValue(AKAME_MEDIA);
+    vi.mocked(searchMediaPage).mockResolvedValue([AKAME_MEDIA]);
     const data = await (await identify({ url, excludeMalIds: [22199] }, ip)).json();
     expect(data.results.find((r: { malId: number }) => r.malId === 22199)).toBeUndefined();
+  });
+});
+
+describe("visual identification", () => {
+  it("confirms an open trace.moe hit seen on two frames, via AniList only", async () => {
+    const { url, ip } = nextIds();
+    vi.mocked(fetchTikTokVideo).mockResolvedValue(video());
+    vi.mocked(extractFrames).mockResolvedValue([frame(5), frame(10)]);
+    vi.mocked(searchByBuffer)
+      .mockResolvedValueOnce(tm(hit(20613, 0.93)))
+      .mockResolvedValueOnce(tm(hit(20613, 0.9)));
+    vi.mocked(getMediaByAnilistId).mockResolvedValue(AKAME_MEDIA);
+
+    const data = await (await identify({ url }, ip)).json();
+    expect(data.results[0]).toMatchObject({ malId: 22199, similarity: 0.93, matchedEpisode: 3, matchSource: "visual" });
+    expect(identifyAnimeFromImages).not.toHaveBeenCalled(); // confirmed → no Claude call
+  });
+
+  it("does not search near-blank frames (they match random anime at 95%+)", async () => {
+    const { url, ip } = nextIds();
+    vi.mocked(fetchTikTokVideo).mockResolvedValue(video());
+    const blank = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(3_000, 0)]);
+    vi.mocked(extractFrames).mockResolvedValue([frame(5, "full", blank)]);
+    await identify({ url }, ip);
+    expect(searchByBuffer).not.toHaveBeenCalled();
   });
 });
 
@@ -223,8 +289,8 @@ describe("abuse and cost protection", () => {
 
   it("serves repeat shares from cache without calling upstream again", async () => {
     const { url, ip } = nextIds();
-    vi.mocked(fetchTikTokVideo).mockResolvedValue(video({ title: "Akame ga Kill best fight" }));
-    vi.mocked(searchAnimeByTitle).mockResolvedValue(AKAME);
+    vi.mocked(fetchTikTokVideo).mockResolvedValue(video({ title: "best fight #akamegakill" }));
+    vi.mocked(searchMediaPage).mockResolvedValue([AKAME_MEDIA]);
 
     const first = await (await identify({ url }, ip)).json();
     const second = await (await identify({ url: `${url}?is_from_webapp=1` }, "192.0.2.200")).json();

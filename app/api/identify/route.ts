@@ -1,9 +1,8 @@
 import { NextRequest } from "next/server";
-import { fetchTikTokVideo } from "@/lib/tikwm";
+import { fetchTikTokVideo, type TikWMData } from "@/lib/tikwm";
 import { searchByBuffer } from "@/lib/tracemoe";
 import { bytesFromDataUrl, isValidSearchImage } from "@/lib/image-bytes";
-import { getMediaByAnilistId, searchMediaByTitle, type AniListMedia } from "@/lib/anilist";
-import { getAnimeById, searchAnimeByTitle, cleanSearchTitle, JikanAnime } from "@/lib/jikan";
+import { getMediaByAnilistId } from "@/lib/anilist";
 import { extractFrames, framesForAiIdentification, type ExtractedFrame } from "@/lib/frame-extractor";
 import { identifyAnimeFromImages, readAnimeNamesFromSlide } from "@/lib/ai-identify";
 import {
@@ -13,7 +12,7 @@ import {
   type TikCommentCandidate,
 } from "@/lib/tiktok-comments";
 import { extractTitleCandidates } from "@/lib/title-parser";
-import type { AnimeResult, TraceMoeResult, IdentifyResponse } from "@/types";
+import type { TraceMoeResult, IdentifyResponse } from "@/types";
 import { errorResponse, parseIdentifyRequest } from "@/lib/identify-request";
 import { isSafeRemoteUrl } from "@/lib/safe-url";
 import {
@@ -22,10 +21,6 @@ import {
   extractHashtags,
   titleMatchesHashtag,
   getBestMatches,
-  getLowConfidenceMatches,
-  GENERIC_TAGS,
-  titleOverlap,
-  hashtagSearchQueries,
 } from "@/lib/matching";
 import {
   getClientIp,
@@ -34,184 +29,44 @@ import {
   identifySlots,
 } from "@/lib/rate-limit";
 import { TtlCache, identifyCacheKey } from "@/lib/result-cache";
+import { buildTextCandidates, type TextCandidate } from "@/lib/identify/candidates";
+import {
+  isUsableMedia,
+  mediaToAnimeResult,
+  resolveCandidates,
+  resolveTitle,
+  type ResolvedCandidate,
+  type ResolvedMedia,
+} from "@/lib/identify/resolve";
+import {
+  MIN_FULL_FRAME_BYTES,
+  VERIFY_FRAMES_PER_CANDIDATE,
+  pickVerifyFrames,
+  verifyCandidate,
+  type FrameBytes,
+} from "@/lib/identify/verify";
+import { rankResults, suggestionTier, type RankedEntry } from "@/lib/identify/rank";
 
 export const maxDuration = 60;
 
 /** Soft deadline: short on Vercel; longer on always-on hosts (e.g. Render). */
 const IDENTIFY_DEADLINE_MS = process.env.VERCEL ? 55_000 : 120_000;
 const MAX_TRACE_MOE_SEARCHES = process.env.VERCEL ? 8 : process.env.RENDER ? 12 : 36;
-/** Jikan sleep + fetch — reserve this much before starting a fallback batch. */
-const JIKAN_CALL_BUDGET_MS = 800;
+/** How many text candidates get a restricted trace.moe check (each costs ≤2 searches). */
+const MAX_VERIFY_CANDIDATES = 3;
+const MAX_VIDEO_RESULTS = 3;
+const MAX_SLIDESHOW_RESULTS = 12;
 
-function mapJikanToAnimeResult(
-  jikan: JikanAnime,
-  traceMoeResult: TraceMoeResult
-): AnimeResult {
-  return {
-    malId: jikan.mal_id,
-    title: jikan.title,
-    titleEnglish: jikan.title_english ?? null,
-    titleJapanese: jikan.title_japanese ?? null,
-    imageUrl:
-      jikan.images?.jpg?.large_image_url ??
-      jikan.images?.jpg?.image_url ??
-      "",
-    synopsis: jikan.synopsis ?? "",
-    score: jikan.score ?? 0,
-    episodes: jikan.episodes ?? null,
-    status: jikan.status ?? "Unknown",
-    rating: jikan.rating ?? "Unknown",
-    season: jikan.season ?? null,
-    year: jikan.year ?? null,
-    genres: (jikan.genres ?? []).map((g: { name: string }) => g.name),
-    studios: (jikan.studios ?? []).map((s: { name: string }) => s.name),
-    malUrl: jikan.url ?? `https://myanimelist.net/anime/${jikan.mal_id}`,
-    trailerUrl: jikan.trailer?.url ?? null,
-    similarity: traceMoeResult.similarity,
-    matchedEpisode: traceMoeResult.episode,
-  };
-}
+const EMPTY_MESSAGE =
+  "Couldn't confidently identify an anime. The video may contain heavily edited content, text overlays, or non-anime footage.";
 
-function mapAniListToAnimeResult(
-  media: AniListMedia,
-  traceMoeResult: TraceMoeResult
-): AnimeResult | null {
-  if (!media.idMal) return null;
-  const synopsis = (media.description ?? "")
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<[^>]+>/g, "")
-    .trim();
-  return {
-    malId: media.idMal,
-    title: media.title.english ?? media.title.romaji,
-    titleEnglish: media.title.english ?? null,
-    titleJapanese: media.title.native ?? null,
-    imageUrl: media.coverImage?.large ?? "",
-    synopsis,
-    score: media.averageScore ? media.averageScore / 10 : 0,
-    episodes: media.episodes ?? null,
-    status: media.status ?? "Unknown",
-    rating: "Unknown",
-    season: media.season?.toLowerCase() ?? null,
-    year: media.seasonYear ?? null,
-    genres: media.genres ?? [],
-    studios: (media.studios?.nodes ?? []).map((s) => s.name),
-    malUrl: `https://myanimelist.net/anime/${media.idMal}`,
-    trailerUrl: null,
-    similarity: traceMoeResult.similarity,
-    matchedEpisode: traceMoeResult.episode,
-  };
-}
+const BROWSER_HEADERS = {
+  "User-Agent":
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+  Referer: "https://www.tiktok.com/",
+};
 
-/**
- * Turn a trace.moe hit (AniList id) into an AnimeResult. Prefers Jikan details,
- * but falls back to the AniList record so a visual match is not lost when
- * Jikan is down. `titles` lists every known title, for hashtag corroboration.
- */
-async function resolveTraceMoeMatch(
-  anilistId: number,
-  bestFilename: string,
-  bestResult: TraceMoeResult
-): Promise<{ animeResult: AnimeResult; titles: (string | null | undefined)[] } | null> {
-  const anilistMedia = await getMediaByAnilistId(anilistId);
-  let jikanAnime: JikanAnime | null = null;
-  if (anilistMedia?.idMal) jikanAnime = await getAnimeById(anilistMedia.idMal);
-
-  const anilistTitles = [anilistMedia?.title?.romaji, anilistMedia?.title?.english];
-  if (jikanAnime) {
-    return {
-      animeResult: mapJikanToAnimeResult(jikanAnime, bestResult),
-      titles: [jikanAnime.title, jikanAnime.title_english, ...anilistTitles],
-    };
-  }
-  if (anilistMedia?.idMal) {
-    const animeResult = mapAniListToAnimeResult(anilistMedia, bestResult);
-    if (animeResult) return { animeResult, titles: anilistTitles };
-  }
-  // No AniList record with a MAL id — last resort: search Jikan by title.
-  const fallbackTitle = anilistMedia?.title?.english ?? anilistMedia?.title?.romaji ?? bestFilename;
-  jikanAnime = await searchAnimeByTitle(fallbackTitle);
-  if (!jikanAnime) return null;
-  return {
-    animeResult: mapJikanToAnimeResult(jikanAnime, bestResult),
-    titles: [jikanAnime.title, jikanAnime.title_english, ...anilistTitles],
-  };
-}
-
-/**
- * Resolve a title to anime details — Jikan first, AniList fallback when MAL is down.
- */
-async function resolveAnimeByTitle(
-  title: string,
-  seenMalIds: Set<number>
-): Promise<{ animeResult: AnimeResult; source: "jikan" | "anilist" } | null> {
-  const queries = [...new Set([title, cleanSearchTitle(title)].filter(Boolean))];
-
-  for (const q of queries) {
-    try {
-      const jikanAnime = await searchAnimeByTitle(q);
-      if (jikanAnime && !seenMalIds.has(jikanAnime.mal_id)) {
-        const synthetic: TraceMoeResult = {
-          anilist: 0, filename: q, episode: null,
-          from: 0, to: 0, similarity: 0, video: "", image: "",
-        };
-        return {
-          animeResult: mapJikanToAnimeResult(jikanAnime, synthetic),
-          source: "jikan",
-        };
-      }
-    } catch { /* try AniList */ }
-  }
-
-  for (const q of queries) {
-    try {
-      const media = await searchMediaByTitle(q);
-      if (!media?.idMal || seenMalIds.has(media.idMal)) continue;
-      // Prefer full Jikan details when we have a MAL id
-      const jikanAnime = await getAnimeById(media.idMal);
-      if (jikanAnime && !seenMalIds.has(jikanAnime.mal_id)) {
-        const synthetic: TraceMoeResult = {
-          anilist: 0, filename: q, episode: null,
-          from: 0, to: 0, similarity: 0, video: "", image: "",
-        };
-        return {
-          animeResult: mapJikanToAnimeResult(jikanAnime, synthetic),
-          source: "jikan",
-        };
-      }
-      const synthetic: TraceMoeResult = {
-        anilist: 0, filename: q, episode: null,
-        from: 0, to: 0, similarity: 0, video: "", image: "",
-      };
-      const animeResult = mapAniListToAnimeResult(media, synthetic);
-      if (animeResult) return { animeResult, source: "anilist" };
-    } catch { /* try next query */ }
-  }
-
-  return null;
-}
-
-async function tryTitleCandidate(
-  text: string,
-  likes: number,
-  seenMalIds: Set<number>,
-  fromNamePattern: boolean,
-  similarityForLikes: (likes: number, fromNamePattern: boolean) => number
-): Promise<{ animeResult: AnimeResult; hashtagMatch: boolean } | null> {
-  const jikanAnime = await searchAnimeByTitle(text);
-  if (!jikanAnime || seenMalIds.has(jikanAnime.mal_id)) return null;
-  if (jikanAnime.rating === "Rx - Hentai") return null;
-  if (!titleOverlap(text, jikanAnime)) return null;
-  seenMalIds.add(jikanAnime.mal_id);
-  const synthetic: TraceMoeResult = {
-    anilist: 0, filename: text, episode: null,
-    from: 0, to: 0, similarity: similarityForLikes(likes, fromNamePattern), video: "", image: "",
-  };
-  return {
-    animeResult: mapJikanToAnimeResult(jikanAnime, synthetic),
-    hashtagMatch: fromNamePattern,
-  };
-}
+const pct = (s: number | null) => (s == null ? "—" : `${(s * 100).toFixed(1)}%`);
 
 /** Successful responses are cached for an hour so repeat shares cost nothing. */
 const identifyCache = new TtlCache<IdentifyResponse>(300, 60 * 60_000);
@@ -270,788 +125,442 @@ export async function POST(request: NextRequest): Promise<Response> {
   }
 }
 
+/** Shared per-request state. */
+interface IdentifyContext {
+  tiktokUrl: string;
+  video: TikWMData;
+  hashtags: Set<string>;
+  captionCandidates: string[];
+  excluded: Set<number>;
+  commentsPromise: Promise<TikCommentCandidate[]>;
+  hasTime: (reserveMs?: number) => boolean;
+  startedAt: number;
+  /** Every image sent to trace.moe — kept only in development (memory on Render). */
+  debugImages: string[];
+}
+
+const IS_DEV = process.env.NODE_ENV === "development";
+
 async function runIdentify(tiktokUrl: string, excludeMalIds: number[]): Promise<Response> {
   const startedAt = Date.now();
-  const hasTime = (reserveMs = 0) =>
-    Date.now() - startedAt < IDENTIFY_DEADLINE_MS - reserveMs;
+  const hasTime = (reserveMs = 0) => Date.now() - startedAt < IDENTIFY_DEADLINE_MS - reserveMs;
 
   try {
-    // Step 1: Fetch video info via TikWM
-    let videoInfo;
+    let video: TikWMData;
     try {
-      videoInfo = await fetchTikTokVideo(tiktokUrl.trim());
+      video = await fetchTikTokVideo(tiktokUrl.trim());
     } catch {
       return Response.json(
         {
           success: false,
           results: [],
-          error:
-            "Could not download TikTok video. The video may be private or the URL is invalid.",
+          error: "Could not download TikTok video. The video may be private or the URL is invalid.",
         } satisfies IdentifyResponse,
         { status: 422 }
       );
     }
 
-    // Extract hashtags from the TikTok title upfront — used later to boost matching results.
-    const titleHashtags = extractHashtags(videoInfo.title);
-    console.log("[identify] TikTok title:", videoInfo.title, "| hashtags:", [...titleHashtags]);
-
-    const isSlideshow = !!videoInfo.images?.length;
+    const hashtags = extractHashtags(video.title);
+    const isSlideshow = !!video.images?.length;
+    const captionCandidates = extractTitleCandidates(video.title);
+    console.log("[identify] TikTok title:", video.title, "| hashtags:", [...hashtags]);
     console.log(
-      "[identify] TikWM ok — duration:", videoInfo.duration,
-      "originCover:", !!videoInfo.originCoverUrl,
-      "slideshow:", isSlideshow, isSlideshow ? `(${videoInfo.images!.length} slides)` : ""
+      "[identify] TikWM ok — duration:", video.duration,
+      "slideshow:", isSlideshow, isSlideshow ? `(${video.images!.length} slides)` : ""
     );
 
-    // Step 1b: Text candidates from title prose; comments fetched in background.
-    const titleCandidates = extractTitleCandidates(videoInfo.title);
-    // Non-generic hashtags treated as potential anime titles (e.g. "#killblue" → "Kill Blue").
-    // Searched always alongside strong comment candidates, not just as a last resort.
-    const hashtagTitleCandidates = [...titleHashtags].filter(
-      (tag) => !GENERIC_TAGS.has(tag) && tag.length >= 4 && tag.length <= 30
-    );
-    console.log("[identify] Title candidates:", titleCandidates, "| Hashtag candidates:", hashtagTitleCandidates);
-
-    const videoSources = [
-      videoInfo.hdVideoUrl,
-      videoInfo.tikwmProxyUrl,
-      videoInfo.videoUrl,
-      videoInfo.wmVideoUrl,
-    ].filter((u): u is string => !!u);
-    const uniqueVideoSources = [...new Set(videoSources)];
-
-    // Start slow I/O early so text early-exit and visual search overlap.
-    // Leave ~18s for trace.moe + enrichment after frame extraction.
-    const frameDeadlineAt = startedAt + IDENTIFY_DEADLINE_MS - 18_000;
-    const framesPromise: Promise<ExtractedFrame[]> =
-      !isSlideshow
-        ? extractFrames(
-            uniqueVideoSources[0],
-            videoInfo.duration,
-            uniqueVideoSources.slice(1),
-            frameDeadlineAt
-          )
-        : Promise.resolve([]);
-
-    const commentsPromise = fetchComments(tiktokUrl.trim()).then(async (comments) => {
-      // 1. Direct "name: [title]" / "sauce: [title]" / "it's [title]" answers.
-      const nameCandidates = extractNameCandidates(comments);
-
-      // 2. Fetch replies under name/sauce questions AND high-reply threads.
-      //    Answers often live under viral comments, not only under "name?".
-      const replyNameCandidates = await collectReplyCandidates(
-        tiktokUrl.trim(),
-        comments,
-        6
-      );
-
-      // 3. Heuristic fallback candidates from top-level comments.
-      const heuristicCandidates = extractCandidatesFromComments(comments);
-
-      // Merge: name-pattern / replies first (deduplicated), then heuristic.
-      const seen = new Set<string>();
-      const merged: TikCommentCandidate[] = [];
-      for (const c of [...nameCandidates, ...replyNameCandidates, ...heuristicCandidates]) {
-        const key = c.text.toLowerCase();
-        if (!seen.has(key)) { seen.add(key); merged.push(c); }
-      }
-
-      console.log(
-        "[identify] Comment candidates:",
-        merged.map((c) => `${c.text} (${c.likes}${c.fromNamePattern ? ", name-pattern" : ""})`),
-        `(from ${comments.length} comments, ${replyNameCandidates.length} from replies)`
-      );
-      return merged;
-    });
-
-    // Tracks which MAL IDs have already been used — pre-seeded with any user-excluded IDs
-    // so "Not this anime" feedback causes them to be invisible to the entire pipeline.
-    const seenMalIds = new Set<number>(excludeMalIds);
-
-    // Steps 2 & 3: Text-based identification.
-    // For regular (non-slideshow) videos: early-exit on the first confident match —
-    // one anime per post is the norm and we avoid expensive visual search entirely.
-    // For slideshows: skip early-exit — each slide may show a DIFFERENT anime, so
-    // we need to process every slide and collect all matches.
-    if (!isSlideshow) {
-      for (const candidate of titleCandidates) {
-        try {
-          const jikanAnime = await searchAnimeByTitle(candidate);
-          if (!jikanAnime) continue;
-          if (!titleOverlap(candidate, jikanAnime)) {
-            console.log(`[identify] Title candidate "${candidate}" → "${jikanAnime.title}" — no overlap, skipping`);
-            continue;
-          }
-          if (seenMalIds.has(jikanAnime.mal_id)) {
-            console.log(`[identify] Title candidate "${candidate}" → "${jikanAnime.title}" — excluded by user, skipping`);
-            continue;
-          }
-          console.log(`[identify] Early exit via title: "${candidate}" → "${jikanAnime.title}"`);
-          const synthetic: TraceMoeResult = {
-            anilist: 0, filename: candidate, episode: null,
-            from: 0, to: 0, similarity: 0.90, video: "", image: "",
-          };
-          return Response.json({
-            success: true,
-            results: [mapJikanToAnimeResult(jikanAnime, synthetic)],
-          } satisfies IdentifyResponse);
-        } catch { /* try next */ }
-      }
-
-      const commentCandidates = await commentsPromise;
-      // Early exit only on strong signals (name:/sauce: answers + reply titles).
-      // Weak heuristic comments wait for later fallbacks so they don't beat hashtags.
-      const strongCommentCandidates = commentCandidates.filter((c) => c.fromNamePattern);
-      for (const { text, likes, fromNamePattern } of strongCommentCandidates) {
-        try {
-          const jikanAnime = await searchAnimeByTitle(text);
-          if (!jikanAnime) {
-            // AniList fallback when Jikan is down / misspaced title
-            const resolved = await resolveAnimeByTitle(text, seenMalIds);
-            if (!resolved) continue;
-            if (!titleOverlap(text, {
-              title: resolved.animeResult.title,
-              title_english: resolved.animeResult.titleEnglish,
-              title_synonyms: [],
-            })) continue;
-            const similarity = fromNamePattern ? 0.93 : likes >= 50 ? 0.88 : 0.82;
-            console.log(`[identify] Early exit via comment: "${text}" (${likes} likes) → "${resolved.animeResult.title}"`);
-            resolved.animeResult.similarity = similarity;
-            return Response.json({
-              success: true,
-              results: [resolved.animeResult],
-            } satisfies IdentifyResponse);
-          }
-          if (!titleOverlap(text, jikanAnime)) {
-            console.log(`[identify] Comment "${text}" (${likes}) → "${jikanAnime.title}" — no overlap, skipping`);
-            continue;
-          }
-          if (seenMalIds.has(jikanAnime.mal_id)) {
-            console.log(`[identify] Comment "${text}" (${likes}) → "${jikanAnime.title}" — excluded by user, skipping`);
-            continue;
-          }
-          const similarity = fromNamePattern ? 0.93 : likes >= 50 ? 0.88 : 0.82;
-          console.log(`[identify] Early exit via comment: "${text}" (${likes} likes) → "${jikanAnime.title}"`);
-          const synthetic: TraceMoeResult = {
-            anilist: 0, filename: text, episode: null,
-            from: 0, to: 0, similarity, video: "", image: "",
-          };
-          return Response.json({
-            success: true,
-            results: [mapJikanToAnimeResult(jikanAnime, synthetic)],
-          } satisfies IdentifyResponse);
-        } catch { /* try next */ }
-      }
-
-      // Hashtag titles (e.g. "#akamegakill" → "Akame ga Kill") — before expensive visual search.
-      // Prefer longer tags first; short ones are often character names ("esdeath", "tatsumi").
-      const earlyHashtags = [...hashtagTitleCandidates].sort((a, b) => b.length - a.length);
-      for (const tag of earlyHashtags.slice(0, 3)) {
-        // Particle splits first (cheap + high hit rate), then a few single splits.
-        const queries = hashtagSearchQueries(tag, true).slice(0, 6);
-        for (const query of queries) {
-          try {
-            const resolved = await resolveAnimeByTitle(query, seenMalIds);
-            if (!resolved) continue;
-            if (resolved.animeResult.rating === "Rx - Hentai") continue;
-            const isMatch =
-              titleOverlap(query, {
-                title: resolved.animeResult.title,
-                title_english: resolved.animeResult.titleEnglish,
-                title_synonyms: [],
-              }) ||
-              titleMatchesHashtag(
-                new Set([tag]),
-                resolved.animeResult.title,
-                resolved.animeResult.titleEnglish
-              );
-            if (!isMatch) continue;
-            console.log(
-              `[identify] Early exit via hashtag: "#${tag}" (query: "${query}") → "${resolved.animeResult.title}"`
-            );
-            resolved.animeResult.similarity = 0.90;
-            return Response.json({
-              success: true,
-              results: [resolved.animeResult],
-            } satisfies IdentifyResponse);
-          } catch { /* try next query */ }
-        }
-      }
-    }
-
-    // Steps 2 & 3 produced no early-exit — fall through to visual search.
-    // Step 4: Build the list of images to search
-    // coverOnly = true when video frame extraction failed and we fell back to cover images.
-    // In that mode thresholds are relaxed because we have no better visual source.
-    let coverOnly = false;
-    const allTraceMoeResults: TraceMoeResult[] = [];
-    const IS_DEV = process.env.NODE_ENV === "development";
-    /** Every image sent to trace.moe — kept only in development (memory on Render). */
-    const debugImages: string[] = [];
-    /** Slide/cover images for the AI fallback when no video frames exist (capped). */
-    const aiFallbackImages: string[] = [];
-    const recordSearchedImage = (dataUrl: string, forAi: boolean) => {
-      if (IS_DEV) debugImages.push(dataUrl);
-      if (forAi && aiFallbackImages.length < 8) aiFallbackImages.push(dataUrl);
-    };
-    let extractedFrames: ExtractedFrame[] = [];
-
-    // Declared here (before slideshow block) so both slideshow and video paths share them.
-    interface EnrichedResult { animeResult: AnimeResult; hashtagMatch: boolean; }
-    const enriched: EnrichedResult[] = [];
-
-    const BROWSER_HEADERS = {
-      "User-Agent":
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-      Referer: "https://www.tiktok.com/",
+    const ctx: IdentifyContext = {
+      tiktokUrl: tiktokUrl.trim(),
+      video,
+      hashtags,
+      captionCandidates,
+      // "Not this anime" feedback makes these invisible to the whole pipeline.
+      excluded: new Set<number>(excludeMalIds),
+      commentsPromise: loadCommentCandidates(tiktokUrl.trim()),
+      hasTime,
+      startedAt,
+      debugImages: [],
     };
 
-    async function searchImageUrl(url: string, label: string) {
-      if (!hasTime()) return;
-      if (!isSafeRemoteUrl(url)) {
-        console.warn(`[identify] (${label}) refusing unsafe image URL`);
-        return;
-      }
-      try {
-        const res = await fetch(url, { headers: BROWSER_HEADERS });
-        console.log(`[identify] Fetch (${label}) status:`, res.status);
-        if (!res.ok) return;
-        const mimeType = res.headers.get("content-type")?.split(";")[0].trim() ?? "image/jpeg";
-        const buf = await res.arrayBuffer();
-        const bytes = new Uint8Array(buf);
-        if (!isValidSearchImage(bytes)) {
-          console.warn(`[identify] (${label}) invalid image — skipping trace.moe`);
-          return;
-        }
-        recordSearchedImage(`data:${mimeType};base64,${Buffer.from(bytes).toString("base64")}`, true);
-        const result = await searchByBuffer(bytes, mimeType);
-        console.log(`[identify] (${label}) trace.moe results:`, result.result?.length ?? 0);
-        if (result.result) allTraceMoeResults.push(...result.result);
-      } catch (err) {
-        console.warn(`[identify] Search failed (${label}):`, err);
-      }
-    }
-
-    if (isSlideshow) {
-      // Photo slideshow — process each slide independently.
-      // Each slide may show a DIFFERENT anime, so we:
-      //   1. Fetch the slide image
-      //   2. If an AI key is set, read visible text (creators print the anime
-      //      title on the slide itself) → Jikan lookup → collect unique matches
-      //   3. Also send to trace.moe for visual fallback
-      const slideSeenMalIds = new Set<number>();
-      for (let i = 0; i < videoInfo.images!.length; i++) {
-        const slideUrl = videoInfo.images![i];
-        const label = `slide ${i + 1}`;
-        if (!isSafeRemoteUrl(slideUrl)) {
-          console.warn(`[identify] (${label}) refusing unsafe slide URL`);
-          continue;
-        }
-        try {
-          const res = await fetch(slideUrl, { headers: BROWSER_HEADERS });
-          if (!res.ok) { console.warn(`[identify] (${label}) fetch failed: ${res.status}`); continue; }
-          const mimeType = res.headers.get("content-type")?.split(";")[0].trim() ?? "image/jpeg";
-          const buf = await res.arrayBuffer();
-          const bytes = new Uint8Array(buf);
-          const dataUrl = `data:${mimeType};base64,${Buffer.from(bytes).toString("base64")}`;
-          recordSearchedImage(dataUrl, true);
-
-          // Step A: read text printed on the slide
-          const slideTextNames = await readAnimeNamesFromSlide(dataUrl);
-          if (slideTextNames.length > 0) {
-            console.log(`[identify] (${label}) AI read text: ${slideTextNames.join(", ")}`);
-            for (const name of slideTextNames) {
-              try {
-                const jikanAnime = await searchAnimeByTitle(name);
-                if (!jikanAnime || slideSeenMalIds.has(jikanAnime.mal_id)) continue;
-                if (!titleOverlap(name, jikanAnime)) continue;
-                slideSeenMalIds.add(jikanAnime.mal_id);
-                seenMalIds.add(jikanAnime.mal_id);
-                const synthetic: TraceMoeResult = {
-                  anilist: 0, filename: name, episode: null,
-                  from: 0, to: 0, similarity: 0.90, video: "", image: "",
-                };
-                enriched.push({ animeResult: mapJikanToAnimeResult(jikanAnime, synthetic), hashtagMatch: true });
-                console.log(`[identify] (${label}) text match: "${jikanAnime.title}"`);
-              } catch { /* skip */ }
-            }
-          }
-
-          // Step B: trace.moe visual fallback
-          const traceMoeResult = isValidSearchImage(bytes)
-            ? await searchByBuffer(bytes, mimeType).catch(() => null)
-            : null;
-          if (traceMoeResult?.result) {
-            console.log(`[identify] (${label}) trace.moe results: ${traceMoeResult.result.length}`);
-            allTraceMoeResults.push(...traceMoeResult.result);
-          }
-        } catch (err) {
-          console.warn(`[identify] (${label}) error:`, err);
-        }
-      }
-
-      // Also search title/comment candidates for slideshows (no early-exit above)
-      const slideshowCommentCandidates = await commentsPromise;
-      const slideshowTextCandidates = [...titleCandidates, ...slideshowCommentCandidates.map(c => c.text)];
-      for (const candidate of slideshowTextCandidates) {
-        try {
-          const jikanAnime = await searchAnimeByTitle(candidate);
-          if (!jikanAnime || seenMalIds.has(jikanAnime.mal_id)) continue;
-          if (jikanAnime.rating === "Rx - Hentai") continue;
-          if (!titleOverlap(candidate, jikanAnime)) continue;
-          seenMalIds.add(jikanAnime.mal_id);
-          const synthetic: TraceMoeResult = {
-            anilist: 0, filename: candidate, episode: null,
-            from: 0, to: 0, similarity: 0.85, video: "", image: "",
-          };
-          enriched.push({ animeResult: mapJikanToAnimeResult(jikanAnime, synthetic), hashtagMatch: true });
-          console.log(`[identify] Slideshow text match: "${jikanAnime.title}" from "${candidate}"`);
-        } catch { /* skip */ }
-      }
-
-      // Also search hashtag title candidates for slideshows (e.g. "#haimiyasenpaiwakowakutekawaii")
-      // For short tags (≤14 chars) try single-space splits; for longer tags try raw only.
-      for (const tag of hashtagTitleCandidates) {
-        const queries = [tag];
-        if (tag.length <= 14) {
-          for (let i = 2; i <= tag.length - 2; i++) {
-            queries.push(`${tag.slice(0, i)} ${tag.slice(i)}`);
-          }
-        }
-        let foundTag = false;
-        for (const query of queries) {
-          if (foundTag) break;
-          try {
-            const jikanAnime = await searchAnimeByTitle(query);
-            if (!jikanAnime || seenMalIds.has(jikanAnime.mal_id)) continue;
-            if (jikanAnime.rating === "Rx - Hentai") continue;
-            const isMatch = titleOverlap(query, jikanAnime) ||
-              titleMatchesHashtag(new Set([tag]), jikanAnime.title, jikanAnime.title_english, ...(jikanAnime.title_synonyms ?? []));
-            if (!isMatch) continue;
-            seenMalIds.add(jikanAnime.mal_id);
-            console.log(`[identify] Slideshow hashtag title: "#${tag}" (query: "${query}") → "${jikanAnime.title}"`);
-            const synthetic: TraceMoeResult = {
-              anilist: 0, filename: query, episode: null,
-              from: 0, to: 0, similarity: 0.88, video: "", image: "",
-            };
-            enriched.push({ animeResult: mapJikanToAnimeResult(jikanAnime, synthetic), hashtagMatch: true });
-            foundTag = true;
-          } catch { /* skip */ }
-        }
-      }
-    } else {
-      // Regular video — multi-crop frames, biased past intro commentary
-      try {
-        extractedFrames = await framesPromise;
-        console.log("[identify] Extracted frame variants:", extractedFrames.length);
-      } catch (err) {
-        console.warn("[identify] Frame extraction error:", err);
-      }
-
-      let quotaDepleted = false;
-      let traceSearchCount = 0;
-      for (let i = 0; i < extractedFrames.length; i++) {
-        if (quotaDepleted || !hasTime() || traceSearchCount >= MAX_TRACE_MOE_SEARCHES) break;
-        const { base64: frame, variant, timestampSec } = extractedFrames[i];
-        if (IS_DEV) debugImages.push(frame);
-        const frameBytes = bytesFromDataUrl(frame);
-        if (!frameBytes) {
-          console.warn(`[identify] Frame ${i + 1} ${variant} — invalid JPEG, skipping`);
-          continue;
-        }
-        const frameSizeKB = Math.round(frameBytes.length / 1024);
-        try {
-          traceSearchCount++;
-          const result = await searchByBuffer(frameBytes, "image/jpeg");
-          console.log(
-            `[identify] Frame ${i + 1} ${variant}@${timestampSec.toFixed(1)}s (${frameSizeKB} KB) results:`,
-            result.result?.length ?? 0
-          );
-          if (result.result) allTraceMoeResults.push(...result.result);
-
-          // Stop early once we have a confident visual match.
-          const confident = getBestMatches(allTraceMoeResults);
-          if (confident.length > 0 && confident[0].avgSimilarity >= 0.78) {
-            console.log(
-              `[identify] Early exit — ${(confident[0].avgSimilarity * 100).toFixed(1)}% match at ${variant}@${timestampSec.toFixed(1)}s`
-            );
-            break;
-          }
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          if (msg.includes("skipped: invalid")) {
-            console.warn(`[identify] Frame ${i + 1}: invalid image — skipping`);
-          } else if (msg.includes(": 402")) {
-            console.warn(
-              `[identify] Frame ${i + 1}: trace.moe daily quota depleted. ` +
-              "Add TRACE_MOE_API_KEY to .env for a higher limit — see trace.moe/account"
-            );
-            quotaDepleted = true;
-          } else {
-            console.warn(`[identify] Frame ${i + 1} search failed:`, err);
-          }
-        }
-      }
-
-      // If quota depleted before we finished AND we have no confident results yet,
-      // still try the cover image — it costs exactly 1 search call and uses a
-      // different CDN path that may not be affected by the same quota counter.
-      if (quotaDepleted && allTraceMoeResults.length === 0) {
-        console.log("[identify] Quota depleted with no results — attempting cover image as last resort");
-        coverOnly = true;
-        if (videoInfo.originCoverUrl) await searchImageUrl(videoInfo.originCoverUrl, "origin cover");
-      }
-
-      // If frame extraction yielded nothing, fall back to origin/portrait cover
-      if (extractedFrames.length === 0) {
-        coverOnly = true;
-        const coverUrls: string[] = [];
-        if (videoInfo.originCoverUrl) coverUrls.push(videoInfo.originCoverUrl);
-        coverUrls.push(videoInfo.coverUrl);
-        for (let i = 0; i < coverUrls.length; i++) {
-          await searchImageUrl(coverUrls[i], i === 0 && videoInfo.originCoverUrl ? "origin cover" : "portrait cover");
-          if (allTraceMoeResults.length > 0) break;
-        }
-      }
-    }
-
-    console.log("[identify] Total trace.moe results:", allTraceMoeResults.length);
-    if (allTraceMoeResults.length > 0) {
-      const top5 = [...allTraceMoeResults]
-        .sort((a, b) => b.similarity - a.similarity)
-        .slice(0, 5)
-        .map((r) => `${(r.similarity * 100).toFixed(1)}% — ${r.filename}`);
-      console.log("[identify] Top similarities:\n ", top5.join("\n  "));
-    }
-
-    const devExtra = process.env.NODE_ENV === "development" ? { debugImages } : {};
-
-    // NOTE: no early return when trace.moe found nothing. Hashtag, comment and
-    // AI fallbacks below exist precisely for that case (quota out, outage,
-    // heavy edits), and slideshow text matches in `enriched` must survive.
-    // The final `enriched.length === 0` check returns the empty response.
-
-    // Step 4: Group and rank matches.
-    // When only a cover image was available (video download failed), relax thresholds:
-    //   single-frame minimum: 0.80 → 0.60
-    //   consensus minimum:    0.70 → 0.47
-    // A cover image is still a meaningful visual signal even at lower similarity.
-    // NOTE: no early-return here — steps 5b/5c may still rescue results.
-    if (coverOnly) {
-      console.log("[identify] Cover-only mode — using relaxed similarity thresholds (0.60 / 0.47)");
-    }
-    const effectiveSingle = coverOnly ? 0.60 : MIN_SIMILARITY_SINGLE;
-    const effectiveConsensus = coverOnly ? 0.47 : MIN_SIMILARITY_CONSENSUS;
-    const bestMatches = getBestMatches(allTraceMoeResults, effectiveSingle, effectiveConsensus);
-
-    // Step 5: Fetch anime details from Jikan for trace.moe best matches (top 5)
-
-    for (const group of bestMatches.slice(0, 5)) {
-      if (!hasTime(4_000)) break;
-      try {
-        const bestResult = group.results.reduce((best, r) =>
-          r.similarity > best.similarity ? r : best
-        );
-        const resolved = await resolveTraceMoeMatch(group.anilistId, group.bestFilename, bestResult);
-        if (!resolved || seenMalIds.has(resolved.animeResult.malId)) continue;
-        const { animeResult, titles } = resolved;
-        seenMalIds.add(animeResult.malId);
-
-        // Check if TikTok hashtags corroborate this result
-        const hashtagMatch = titleMatchesHashtag(titleHashtags, ...titles);
-        if (hashtagMatch) {
-          console.log(`[identify] Hashtag match for: ${animeResult.title}`);
-        }
-
-        enriched.push({ animeResult, hashtagMatch });
-      } catch {
-        // Skip this match
-      }
-    }
-
-    // Step 5b: Hashtag-corroborated low-confidence rescue (or unconditional in cover-only mode).
-    // A 55 % trace.moe match + a matching hashtag is reliable — accept it.
-    // In cover-only mode, accept the top low-confidence match even without hashtag
-    // since there is no better visual source.
-    if ((titleHashtags.size > 0 || coverOnly) && hasTime(3_000)) {
-      const lowConfMatches = getLowConfidenceMatches(
-        allTraceMoeResults,
-        effectiveSingle,
-        effectiveConsensus,
-        coverOnly ? 0.40 : 0.45
-      );
-      for (const group of lowConfMatches.slice(0, 5)) {
-        if (enriched.length >= 5 || !hasTime(2_000)) break;
-        try {
-          const bestResult = group.results.reduce((best, r) =>
-            r.similarity > best.similarity ? r : best
-          );
-          const resolved = await resolveTraceMoeMatch(group.anilistId, group.bestFilename, bestResult);
-          if (!resolved || seenMalIds.has(resolved.animeResult.malId)) continue;
-          const { animeResult, titles } = resolved;
-          const corroborated = titleMatchesHashtag(titleHashtags, ...titles);
-          // In cover-only mode accept top candidates even without hashtag confirmation
-          // (no better visual source exists).
-          if (!corroborated && !coverOnly) continue;
-          seenMalIds.add(animeResult.malId);
-          // Boost displayed similarity: visual match + hashtag confirmation
-          animeResult.similarity = Math.max(animeResult.similarity, 0.72);
-          console.log(
-            `[identify] Hashtag-rescued: ${animeResult.title} ` +
-            `(trace.moe ${(bestResult.similarity * 100).toFixed(1)}% → boosted)`
-          );
-          enriched.push({ animeResult, hashtagMatch: true });
-        } catch {
-          // skip this candidate
-        }
-      }
-    }
-
-    // Step 5c: Pure hashtag fallback — when trace.moe had nothing above threshold
-    // and no low-confidence corroboration was found, search MAL directly using hashtags.
-    if (enriched.length === 0 && titleHashtags.size > 0 && hasTime(2_000)) {
-      console.log("[identify] No visual matches — falling back to pure hashtag MAL search");
-      const lateHashtags = [...hashtagTitleCandidates].sort((a, b) => b.length - a.length);
-      for (const tag of lateHashtags) {
-        if (enriched.length >= 3 || !hasTime(JIKAN_CALL_BUDGET_MS)) break;
-        const queries = hashtagSearchQueries(tag, true).slice(0, 6);
-        let found = false;
-        for (const query of queries) {
-          if (found || !hasTime(JIKAN_CALL_BUDGET_MS)) break;
-          try {
-            const resolved = await resolveAnimeByTitle(query, seenMalIds);
-            if (!resolved) continue;
-            const isHashtagTitle = titleMatchesHashtag(
-              new Set([tag]),
-              resolved.animeResult.title,
-              resolved.animeResult.titleEnglish
-            );
-            const overlaps = titleOverlap(query, {
-              title: resolved.animeResult.title,
-              title_english: resolved.animeResult.titleEnglish,
-              title_synonyms: [],
-            });
-            if (!overlaps && !isHashtagTitle) continue;
-            seenMalIds.add(resolved.animeResult.malId);
-            resolved.animeResult.similarity = 0.70;
-            console.log(`[identify] Hashtag fallback: "#${tag}" (query: "${query}") → "${resolved.animeResult.title}"`);
-            enriched.push({
-              animeResult: resolved.animeResult,
-              hashtagMatch: true,
-            });
-            found = true;
-          } catch {
-            // skip
-          }
-        }
-      }
-    }
-
-    // Step 5c½: Strong comment answers before AI — fast and often correct.
-    if (!isSlideshow && enriched.length === 0 && hasTime(3_000)) {
-      const earlyComments = await commentsPromise;
-      const strongEarly = earlyComments.filter((c) => c.fromNamePattern).slice(0, 5);
-      for (const { text, likes } of strongEarly) {
-        if (!hasTime(JIKAN_CALL_BUDGET_MS)) break;
-        try {
-          const match = await tryTitleCandidate(
-            text, likes, seenMalIds, true,
-            (l) => (l >= 50 ? 0.91 : l >= 10 ? 0.87 : 0.83)
-          );
-          if (!match) continue;
-          console.log(`[identify] Early comment answer: "${text}" (${likes} likes) → "${match.animeResult.title}"`);
-          enriched.push({ ...match, hashtagMatch: true });
-        } catch { /* skip */ }
-      }
-    }
-
-    // Step 5d: AI vision — when nothing matched, or visual matches are too weak
-    // (common for reaction/commentary TikToks with tiny inset anime clips).
-    const maxVisualSimilarity = allTraceMoeResults.reduce(
-      (max, r) => Math.max(max, r.similarity),
-      0
+    const entries = isSlideshow ? await identifySlideshow(ctx) : await identifyVideo(ctx);
+    const results = rankResults(entries, isSlideshow ? MAX_SLIDESHOW_RESULTS : MAX_VIDEO_RESULTS);
+    console.log(
+      `[identify] Done in ${Date.now() - startedAt}ms — ${results.length} result(s):`,
+      results.map((r) => `${r.title} [${r.matchSource} ${pct(r.similarity)}]`)
     );
-    const shouldRunAI =
-      enriched.length === 0 ||
-      (maxVisualSimilarity > 0 && maxVisualSimilarity < 0.58);
 
-    const aiFrameSource =
-      !isSlideshow && extractedFrames.length > 0
-        ? framesForAiIdentification(extractedFrames, 8)
-        : aiFallbackImages;
-
-    if (shouldRunAI && aiFrameSource.length > 0 && hasTime(7_000)) {
-      console.log(
-        `[identify] Running AI identification (enriched: ${enriched.length}, max visual: ${(maxVisualSimilarity * 100).toFixed(1)}%)`
-      );
-      try {
-        const aiMatch = await identifyAnimeFromImages(aiFrameSource, {
-          hashtags: hashtagTitleCandidates,
-        });
-        if (aiMatch && aiMatch.title) {
-          const searchTitles = [
-            aiMatch.title,
-            ...aiMatch.alternativeTitles,
-            // Hashtags often match the AI title with spaces removed — try spaced forms too
-            ...hashtagTitleCandidates.filter((tag) => {
-              const compact = aiMatch.title.toLowerCase().replace(/[^a-z0-9]/g, "");
-              return compact.includes(tag) || tag.includes(compact.slice(0, Math.max(tag.length - 2, 4)));
-            }),
-          ].filter(Boolean);
-
-          let resolved: Awaited<ReturnType<typeof resolveAnimeByTitle>> = null;
-          for (const t of searchTitles) {
-            resolved = await resolveAnimeByTitle(t, seenMalIds);
-            if (resolved) break;
-          }
-
-          if (resolved) {
-            seenMalIds.add(resolved.animeResult.malId);
-            const confidenceScore =
-              aiMatch.confidence === "high" ? 0.92
-              : aiMatch.confidence === "medium" ? 0.78
-              : 0.62;
-            resolved.animeResult.similarity = confidenceScore;
-            const hashtagMatch = titleMatchesHashtag(
-              titleHashtags,
-              resolved.animeResult.title,
-              resolved.animeResult.titleEnglish,
-            );
-            console.log(
-              `[identify] AI identified: ${resolved.animeResult.title} ` +
-              `(${aiMatch.confidence}, score: ${confidenceScore}, via ${resolved.source})`
-            );
-            enriched.push({
-              animeResult: resolved.animeResult,
-              hashtagMatch: aiMatch.confidence !== "low" || hashtagMatch,
-            });
-          } else {
-            console.warn(
-              `[identify] AI said "${aiMatch.title}" but Jikan/AniList lookup failed — dropping result`
-            );
-          }
-        }
-      } catch (err) {
-        console.warn("[identify] AI identification error:", err);
-      }
-    }
-
-    // Step 5e (non-slideshow): text fallbacks when visual/AI didn't produce a result.
-    // Skip entirely when we already have matches — avoids burning the deadline on extras.
-    if (!isSlideshow && enriched.length === 0) {
-      const commentCandidates = await commentsPromise;
-
-      // 5e-ii: Strong comment candidates (may already be tried in step 5c½)
-      const strongCandidates = commentCandidates.filter((c) => c.fromNamePattern);
-      if (strongCandidates.length > 0 && enriched.length === 0) {
-        console.log("[identify] Strong comment candidates:", strongCandidates.map((c) => c.text));
-      }
-      for (const { text, likes } of strongCandidates.slice(0, 5)) {
-        if (enriched.length > 0 || !hasTime(JIKAN_CALL_BUDGET_MS)) break;
-        try {
-          const match = await tryTitleCandidate(
-            text, likes, seenMalIds, true,
-            (l) => (l >= 50 ? 0.91 : l >= 10 ? 0.87 : 0.83)
-          );
-          if (!match) continue;
-          console.log(`[identify] Comment answer: "${text}" (${likes} likes) → "${match.animeResult.title}"`);
-          enriched.push({ ...match, hashtagMatch: true });
-        } catch { /* skip */ }
-      }
-
-      // 5f: Weak heuristic text candidates — cheap, run before expensive hashtag splits.
-      if (enriched.length === 0 && hasTime(JIKAN_CALL_BUDGET_MS * 2)) {
-        console.log("[identify] All methods failed — trying heuristic text candidates");
-        const weakFallbacks = [
-          ...commentCandidates.filter((c) => !c.fromNamePattern),
-          ...titleCandidates.map((t) => ({ text: t, likes: 0, fromNamePattern: false as const })),
-        ].slice(0, 6);
-
-        for (const { text, likes } of weakFallbacks) {
-          if (!hasTime(JIKAN_CALL_BUDGET_MS)) {
-            console.log("[identify] Deadline reached during weak text fallbacks — returning");
-            break;
-          }
-          try {
-            const match = await tryTitleCandidate(
-              text, likes, seenMalIds, false,
-              (l) => (l >= 50 ? 0.82 : 0.75)
-            );
-            if (!match) continue;
-            console.log(`[identify] Weak text fallback: "${text}" → "${match.animeResult.title}"`);
-            enriched.push({ ...match, hashtagMatch: false });
-          } catch { /* skip */ }
-        }
-      } else if (enriched.length === 0) {
-        console.log("[identify] Skipping weak text fallbacks — deadline too close");
-      }
-
-      // 5e-i: Hashtag title splits — expensive; only when still empty and time remains.
-      if (enriched.length === 0 && hasTime(JIKAN_CALL_BUDGET_MS * 3)) {
-        const allowSplits = hasTime(6_000);
-        for (const tag of hashtagTitleCandidates.slice(0, 3)) {
-          if (!hasTime(JIKAN_CALL_BUDGET_MS)) break;
-          const queries = hashtagSearchQueries(tag, allowSplits).slice(0, allowSplits ? 8 : 1);
-          let foundTag = false;
-          for (const query of queries) {
-            if (foundTag || !hasTime(JIKAN_CALL_BUDGET_MS)) break;
-            try {
-              const jikanAnime = await searchAnimeByTitle(query);
-              if (!jikanAnime || seenMalIds.has(jikanAnime.mal_id)) continue;
-              if (jikanAnime.rating === "Rx - Hentai") continue;
-              const isMatch = titleOverlap(query, jikanAnime) ||
-                titleMatchesHashtag(new Set([tag]), jikanAnime.title, jikanAnime.title_english, ...(jikanAnime.title_synonyms ?? []));
-              if (!isMatch) continue;
-              seenMalIds.add(jikanAnime.mal_id);
-              console.log(`[identify] Hashtag title: "#${tag}" (query: "${query}") → "${jikanAnime.title}"`);
-              const synthetic: TraceMoeResult = {
-                anilist: 0, filename: query, episode: null,
-                from: 0, to: 0, similarity: 0.88, video: "", image: "",
-              };
-              enriched.push({ animeResult: mapJikanToAnimeResult(jikanAnime, synthetic), hashtagMatch: true });
-              foundTag = true;
-            } catch { /* skip */ }
-          }
-        }
-      }
-    } else if (!isSlideshow && enriched.length > 0) {
-      console.log(`[identify] Skipping text fallbacks — ${enriched.length} match(es) already found`);
-    }
-
-    console.log(`[identify] Done in ${Date.now() - startedAt}ms — ${enriched.length} result(s)`);
-
-    // Sort: hashtag-confirmed results first, then by similarity
-    enriched.sort((a, b) => {
-      if (a.hashtagMatch !== b.hashtagMatch) return a.hashtagMatch ? -1 : 1;
-      return b.animeResult.similarity - a.animeResult.similarity;
-    });
-
-    if (enriched.length === 0) {
-      return Response.json({
-        success: true,
-        results: [],
-        error:
-          "Couldn't confidently identify an anime. The video may contain heavily edited content, text overlays, or non-anime footage.",
-        ...devExtra,
-      } satisfies IdentifyResponse);
-    }
-
-    const maxResults = isSlideshow ? enriched.length : 3;
-    const results = enriched.slice(0, maxResults).map((e) => e.animeResult);
-
+    const devExtra = IS_DEV ? { debugImages: ctx.debugImages } : {};
     return Response.json({
       success: true,
       results,
+      ...(results.length === 0 ? { error: EMPTY_MESSAGE } : {}),
       ...devExtra,
     } satisfies IdentifyResponse);
-  } catch {
+  } catch (err) {
+    console.error("[identify] Unexpected error:", err);
     return Response.json(
-      {
-        success: false,
-        results: [],
-        error: "An unexpected error occurred. Please try again.",
-      } satisfies IdentifyResponse,
+      { success: false, results: [], error: "An unexpected error occurred. Please try again." } satisfies IdentifyResponse,
       { status: 500 }
     );
   }
+}
+
+/** Comment-based title suggestions (name/sauce answers, replies, popular comments). */
+async function loadCommentCandidates(tiktokUrl: string): Promise<TikCommentCandidate[]> {
+  try {
+    const comments = await fetchComments(tiktokUrl);
+    const nameCandidates = extractNameCandidates(comments);
+    const replyNameCandidates = await collectReplyCandidates(tiktokUrl, comments, 6);
+    const heuristicCandidates = extractCandidatesFromComments(comments);
+    const seen = new Set<string>();
+    const merged: TikCommentCandidate[] = [];
+    for (const c of [...nameCandidates, ...replyNameCandidates, ...heuristicCandidates]) {
+      const key = c.text.toLowerCase();
+      if (!seen.has(key)) { seen.add(key); merged.push(c); }
+    }
+    console.log(
+      `[identify] Comment candidates: ${merged.length} (from ${comments.length} comments, ${replyNameCandidates.length} from replies)`
+    );
+    return merged;
+  } catch {
+    return [];
+  }
+}
+
+/** Resolve caption/hashtag candidates now and comment candidates once comments arrive. */
+async function resolveAllCandidates(ctx: IdentifyContext): Promise<ResolvedCandidate[]> {
+  const early = resolveCandidates(
+    buildTextCandidates({ hashtags: ctx.hashtags, captionCandidates: ctx.captionCandidates, comments: [] }),
+    ctx.excluded
+  );
+  const late = ctx.commentsPromise.then((comments) =>
+    resolveCandidates(buildTextCandidates({ hashtags: [], captionCandidates: [], comments }), ctx.excluded)
+  );
+  const all = [...(await early), ...(await late.catch(() => []))];
+  const seen = new Set<number>();
+  const out = all
+    .sort((a, b) => a.candidate.priority - b.candidate.priority)
+    .filter((r) => (seen.has(r.media.id) ? false : (seen.add(r.media.id), true)));
+  console.log(
+    "[identify] Resolved candidates:",
+    out.map((r) => `${r.candidate.source}:"${r.candidate.text}" → ${r.media.title.english ?? r.media.title.romaji}`)
+  );
+  return out;
+}
+
+function unverifiedEntry(rc: ResolvedCandidate): RankedEntry {
+  return {
+    tier: suggestionTier(rc.candidate.source),
+    priority: rc.candidate.priority,
+    result: mediaToAnimeResult(rc.media, {
+      similarity: null,
+      matchSource: "text",
+      suggestedBy: rc.candidate.source,
+    }),
+  };
+}
+
+interface TaggedResult { result: TraceMoeResult; frame: number }
+
+/** Distinct frames on which this anime scored at least `min`. */
+function frameAgreement(tagged: TaggedResult[], anilistId: number, min: number): number {
+  return new Set(tagged.filter((t) => t.result.anilist === anilistId && t.result.similarity >= min).map((t) => t.frame)).size;
+}
+
+/** An open-search hit we can trust: seen on 2+ frames, or matching a text suggestion. */
+function hasStrongVisual(tagged: TaggedResult[], candidateIds: Set<number>): boolean {
+  const ids = new Set(tagged.filter((t) => t.result.similarity >= MIN_SIMILARITY_SINGLE).map((t) => t.result.anilist));
+  for (const id of ids) {
+    if (candidateIds.has(id) || frameAgreement(tagged, id, MIN_SIMILARITY_SINGLE) >= 2) return true;
+  }
+  return false;
+}
+
+async function identifyVideo(ctx: IdentifyContext): Promise<RankedEntry[]> {
+  const { video, hasTime } = ctx;
+  const sources = [...new Set([video.hdVideoUrl, video.tikwmProxyUrl, video.videoUrl, video.wmVideoUrl]
+    .filter((u): u is string => !!u))];
+
+  // Frames download while the text candidates resolve.
+  const frameDeadlineAt = ctx.startedAt + IDENTIFY_DEADLINE_MS - 18_000;
+  const framesPromise = extractFrames(sources[0], video.duration, sources.slice(1), frameDeadlineAt)
+    .catch((err) => { console.warn("[identify] Frame extraction error:", err); return [] as ExtractedFrame[]; });
+  const [frames, resolved] = await Promise.all([framesPromise, resolveAllCandidates(ctx)]);
+  console.log("[identify] Extracted frame variants:", frames.length);
+  if (IS_DEV) ctx.debugImages.push(...frames.map((f) => f.base64));
+
+  const entries: RankedEntry[] = [];
+  const verifyFrames = pickVerifyFrames(frames);
+  let searchesLeft = MAX_TRACE_MOE_SEARCHES;
+  let quotaDepleted = false;
+  /** Candidates whose restricted search found the anime but it didn't look like the video. */
+  const contradicted = new Set<number>();
+
+  const verify = async (media: ResolvedMedia, label: string) => {
+    if (!verifyFrames.length || quotaDepleted || searchesLeft <= 0 || !hasTime(5_000)) return null;
+    const outcome = await verifyCandidate(
+      media.id,
+      verifyFrames.slice(0, Math.min(VERIFY_FRAMES_PER_CANDIDATE, searchesLeft)),
+      searchByBuffer
+    );
+    searchesLeft -= outcome.searches;
+    quotaDepleted ||= outcome.quotaDepleted;
+    console.log(
+      `[identify] Verify ${label} → ${media.title.english ?? media.title.romaji}: ` +
+      `${pct(outcome.similarity)} ${outcome.verified ? "✓ confirmed" : "✗"}`
+    );
+    if (!outcome.verified && outcome.similarity != null) contradicted.add(media.id);
+    return outcome;
+  };
+
+  // Step 1 — text proposes, video confirms.
+  for (const rc of resolved.slice(0, MAX_VERIFY_CANDIDATES)) {
+    const outcome = await verify(rc.media, `${rc.candidate.source}:"${rc.candidate.text}"`);
+    if (outcome?.verified) {
+      entries.push({
+        tier: 0,
+        result: mediaToAnimeResult(rc.media, {
+          similarity: outcome.similarity,
+          matchSource: "verified",
+          episode: outcome.episode,
+          suggestedBy: rc.candidate.source,
+        }),
+      });
+      return entries; // confirmed — no need to spend more quota
+    }
+  }
+
+  // Step 2 — open visual search, unless a candidate was already confirmed.
+  const tagged: TaggedResult[] = [];
+  const candidateIds = new Set(resolved.map((r) => r.media.id));
+  let coverOnly = false;
+
+  for (let i = 0; i < frames.length; i++) {
+    if (quotaDepleted || !hasTime() || searchesLeft <= 0) break;
+    const { base64, variant, timestampSec } = frames[i];
+    const bytes = bytesFromDataUrl(base64);
+    if (!bytes) continue;
+    // Near-blank full frames (fades, black) match random anime at 95%+.
+    if (variant === "full" && bytes.length < MIN_FULL_FRAME_BYTES) {
+      console.log(`[identify] Frame ${i + 1} full@${timestampSec.toFixed(1)}s skipped — near-blank (${bytes.length} B)`);
+      continue;
+    }
+    try {
+      searchesLeft--;
+      const res = await searchByBuffer(bytes, "image/jpeg");
+      for (const r of res.result ?? []) tagged.push({ result: r, frame: i });
+      const top = (res.result ?? [])[0];
+      console.log(
+        `[identify] Frame ${i + 1} ${variant}@${timestampSec.toFixed(1)}s (${Math.round(bytes.length / 1024)} KB):`,
+        top ? `${pct(top.similarity)} ${top.filename}` : "no results"
+      );
+      if (hasStrongVisual(tagged, candidateIds)) {
+        console.log(`[identify] Early exit — strong visual match after frame ${i + 1}`);
+        break;
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes(": 402")) {
+        console.warn("[identify] trace.moe quota or concurrency limit reached (402)");
+        quotaDepleted = true;
+      } else {
+        console.warn(`[identify] Frame ${i + 1} search failed:`, msg);
+      }
+    }
+  }
+
+  // No frames at all (download failed) → search the cover image.
+  if (frames.length === 0 && !quotaDepleted) {
+    coverOnly = true;
+    for (const [label, url] of [["origin cover", video.originCoverUrl], ["cover", video.coverUrl]] as const) {
+      if (!url || !hasTime()) continue;
+      const res = await searchImageUrl(url, label, ctx);
+      for (const r of res) tagged.push({ result: r, frame: -1 });
+      if (res.length > 0) break;
+    }
+  }
+
+  // Step 3 — turn visual groups into results with their measured similarity.
+  const minSingle = coverOnly ? 0.60 : MIN_SIMILARITY_SINGLE;
+  const minConsensus = coverOnly ? 0.47 : MIN_SIMILARITY_CONSENSUS;
+  const groups = getBestMatches(tagged.map((t) => t.result), minSingle, minConsensus);
+  for (const group of groups.slice(0, 3)) {
+    if (!hasTime(2_000)) break;
+    const media = await getMediaByAnilistId(group.anilistId);
+    if (!isUsableMedia(media) || ctx.excluded.has(media.idMal)) continue;
+    const best = group.results.reduce((a, b) => (a.similarity > b.similarity ? a : b));
+    const frameCount = frameAgreement(tagged, group.anilistId, minSingle);
+    const corroborated =
+      candidateIds.has(group.anilistId) ||
+      titleMatchesHashtag(ctx.hashtags, media.title.romaji, media.title.english, ...(media.synonyms ?? []));
+    const confirmed = !coverOnly && (frameCount >= 2 || corroborated);
+    console.log(
+      `[identify] Visual: ${media.title.english ?? media.title.romaji} ${pct(best.similarity)} ` +
+      `on ${frameCount} frame(s)${corroborated ? ", matches text" : ""} → ${confirmed ? "confirmed" : "single-frame"}`
+    );
+    entries.push({
+      tier: confirmed ? 0 : 2,
+      result: mediaToAnimeResult(media, { similarity: best.similarity, matchSource: "visual", episode: best.episode }),
+    });
+  }
+
+  // Step 4 — AI vision, only when nothing is confirmed and no creator-written
+  // suggestion (hashtag/caption) is waiting: protects Claude credit.
+  const confirmed = entries.some((e) => e.tier === 0);
+  const creatorSuggestion = resolved.some(
+    (r) => (r.candidate.source === "hashtag" || r.candidate.source === "caption") && !contradicted.has(r.media.id)
+  );
+  const aiFrames = framesForAiIdentification(frames, 8);
+  if (!confirmed && !creatorSuggestion && aiFrames.length > 0 && hasTime(7_000)) {
+    const aiEntry = await identifyWithAi(ctx, aiFrames, verify);
+    if (aiEntry) entries.push(aiEntry);
+  }
+
+  // Step 5 — unconfirmed text suggestions, ranked below confirmed matches, no % badge.
+  // Contradicted ones (trace.moe knows the anime, but the video doesn't look like it)
+  // are dropped: that is how "romance" → "Romance" style junk got shown before.
+  for (const rc of resolved) {
+    if (!contradicted.has(rc.media.id)) entries.push(unverifiedEntry(rc));
+  }
+  return entries;
+}
+
+async function identifyWithAi(
+  ctx: IdentifyContext,
+  images: string[],
+  verify: (media: ResolvedMedia, label: string) => Promise<{ verified: boolean; similarity: number | null; episode: number | string | null } | null>
+): Promise<RankedEntry | null> {
+  try {
+    const hashtagList = [...ctx.hashtags];
+    const ai = await identifyAnimeFromImages(images, { hashtags: hashtagList });
+    if (!ai?.title) return null;
+    let media: ResolvedMedia | null = null;
+    for (const t of [ai.title, ...ai.alternativeTitles].filter(Boolean).slice(0, 3)) {
+      media = await resolveTitle(t, ctx.excluded);
+      if (media) break;
+    }
+    if (!media) {
+      console.warn(`[identify] AI said "${ai.title}" (${ai.confidence}) but AniList has no match — dropping`);
+      return null;
+    }
+    const outcome = await verify(media, `ai:"${ai.title}"`);
+    if (outcome?.verified) {
+      return {
+        tier: 0,
+        result: mediaToAnimeResult(media, {
+          similarity: outcome.similarity, matchSource: "verified", episode: outcome.episode, suggestedBy: "ai",
+        }),
+      };
+    }
+    // Unconfirmed AI guesses are only shown when the AI was confident and the video didn't contradict it.
+    if (ai.confidence === "low" || (outcome && outcome.similarity != null)) return null;
+    return {
+      tier: 1,
+      priority: 5,
+      result: mediaToAnimeResult(media, { similarity: null, matchSource: "text", suggestedBy: "ai" }),
+    };
+  } catch (err) {
+    console.warn("[identify] AI identification error:", err);
+    return null;
+  }
+}
+
+/** Fetch a remote image (cover/slide) and search it on trace.moe. */
+async function searchImageUrl(url: string, label: string, ctx: IdentifyContext): Promise<TraceMoeResult[]> {
+  const image = await fetchImage(url, label);
+  if (!image) return [];
+  if (IS_DEV) ctx.debugImages.push(image.dataUrl);
+  try {
+    const res = await searchByBuffer(image.bytes, image.mimeType);
+    console.log(`[identify] (${label}) trace.moe results:`, res.result?.length ?? 0);
+    return res.result ?? [];
+  } catch (err) {
+    console.warn(`[identify] Search failed (${label}):`, err instanceof Error ? err.message : err);
+    return [];
+  }
+}
+
+async function fetchImage(url: string, label: string) {
+  if (!isSafeRemoteUrl(url)) {
+    console.warn(`[identify] (${label}) refusing unsafe image URL`);
+    return null;
+  }
+  try {
+    const res = await fetch(url, { headers: BROWSER_HEADERS });
+    if (!res.ok) { console.warn(`[identify] (${label}) fetch failed: ${res.status}`); return null; }
+    const mimeType = res.headers.get("content-type")?.split(";")[0].trim() ?? "image/jpeg";
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if (!isValidSearchImage(bytes)) { console.warn(`[identify] (${label}) invalid image`); return null; }
+    return { bytes, mimeType, dataUrl: `data:${mimeType};base64,${Buffer.from(bytes).toString("base64")}` };
+  } catch (err) {
+    console.warn(`[identify] (${label}) fetch error:`, err instanceof Error ? err.message : err);
+    return null;
+  }
+}
+
+/**
+ * Photo slideshows: each slide may show a different anime. Slide text (read by
+ * the AI), caption, hashtags and comments suggest titles; trace.moe on each
+ * slide adds measured visual matches. A suggestion that trace.moe also found on
+ * a slide counts as confirmed with that slide's similarity.
+ */
+async function identifySlideshow(ctx: IdentifyContext): Promise<RankedEntry[]> {
+  const { video, hasTime } = ctx;
+  const tagged: TaggedResult[] = [];
+  const slideCandidates: TextCandidate[] = [];
+
+  for (let i = 0; i < video.images!.length; i++) {
+    if (!hasTime(5_000)) break;
+    const label = `slide ${i + 1}`;
+    const image = await fetchImage(video.images![i], label);
+    if (!image) continue;
+    if (IS_DEV) ctx.debugImages.push(image.dataUrl);
+
+    const names = await readAnimeNamesFromSlide(image.dataUrl);
+    if (names.length > 0) console.log(`[identify] (${label}) AI read text: ${names.join(", ")}`);
+    for (const name of names) slideCandidates.push({ text: name, source: "slide", priority: 0 });
+
+    try {
+      const res = await searchByBuffer(image.bytes, image.mimeType);
+      for (const r of res.result ?? []) tagged.push({ result: r, frame: i });
+    } catch (err) {
+      console.warn(`[identify] (${label}) trace.moe failed:`, err instanceof Error ? err.message : err);
+    }
+  }
+
+  const [slideResolved, otherResolved] = await Promise.all([
+    resolveCandidates(slideCandidates, ctx.excluded),
+    resolveAllCandidates(ctx),
+  ]);
+  const resolved = [...slideResolved, ...otherResolved];
+
+  const entries: RankedEntry[] = [];
+  const confirmedIds = new Set<number>();
+  for (const rc of resolved) {
+    const hits = tagged.filter((t) => t.result.anilist === rc.media.id);
+    const best = hits.reduce<TraceMoeResult | null>((a, t) => (!a || t.result.similarity > a.similarity ? t.result : a), null);
+    if (best && best.similarity >= MIN_SIMILARITY_CONSENSUS) {
+      confirmedIds.add(rc.media.id);
+      entries.push({
+        tier: 0,
+        result: mediaToAnimeResult(rc.media, {
+          similarity: best.similarity, matchSource: "verified", episode: best.episode, suggestedBy: rc.candidate.source,
+        }),
+      });
+    } else {
+      entries.push(unverifiedEntry(rc));
+    }
+  }
+
+  for (const group of getBestMatches(tagged.map((t) => t.result))) {
+    if (confirmedIds.has(group.anilistId) || !hasTime(2_000)) continue;
+    const media = await getMediaByAnilistId(group.anilistId);
+    if (!isUsableMedia(media) || ctx.excluded.has(media.idMal)) continue;
+    const best = group.results.reduce((a, b) => (a.similarity > b.similarity ? a : b));
+    entries.push({
+      tier: 2,
+      result: mediaToAnimeResult(media, { similarity: best.similarity, matchSource: "visual", episode: best.episode }),
+    });
+  }
+  return entries;
 }
