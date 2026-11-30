@@ -49,6 +49,7 @@ import {
 } from "@/lib/identify/verify";
 import type { SuggestionSource } from "@/types";
 import { rankResults, suggestionTier, type RankedEntry } from "@/lib/identify/rank";
+import { NDJSON, type IdentifyEvent, type IdentifyStage, type StageEvent } from "@/lib/identify/stages";
 
 export const maxDuration = 60;
 
@@ -118,22 +119,67 @@ export async function POST(request: NextRequest): Promise<Response> {
     });
   }
 
-  try {
-    const response = await runIdentify(url, excludeMalIds, request.signal);
-    if (response.status === 200) {
-      const data = (await response.clone().json()) as IdentifyResponse;
+  const run = async (onStage?: (e: StageEvent) => void) => {
+    try {
+      const outcome = await runIdentify(url, excludeMalIds, request.signal, onStage);
       // Only cache real answers — never transient failures or empty results.
-      if (data.success && data.results.length > 0) {
-        const { debugImages: _omit, ...cacheable } = data;
+      if (outcome.status === 200 && outcome.data.success && outcome.data.results.length > 0) {
+        const { debugImages: _omit, ...cacheable } = outcome.data;
         void _omit;
         identifyCache.set(cacheKey, cacheable);
       }
+      return outcome;
+    } finally {
+      release();
     }
-    return response;
-  } finally {
-    release();
+  };
+
+  // The page asks for NDJSON to show real progress; everything else gets JSON.
+  if (!(request.headers.get("accept") ?? "").includes(NDJSON)) {
+    const { status, data } = await run();
+    return Response.json(data, { status });
   }
+  return streamIdentify(run);
 }
+
+/**
+ * NDJSON stream: one {"type":"stage"} line per step, then one {"type":"result"}
+ * line with the same body and status the JSON response would have had.
+ */
+function streamIdentify(
+  run: (onStage: (e: StageEvent) => void) => Promise<{ status: number; data: IdentifyResponse }>
+): Response {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const send = (event: IdentifyEvent<IdentifyResponse>) => {
+        try {
+          controller.enqueue(encoder.encode(JSON.stringify(event) + "\n"));
+        } catch {
+          /* client gone — the abort signal stops the work */
+        }
+      };
+      send({ type: "stage", stage: "start" });
+      const { status, data } = await run((e) => send(e));
+      send({ type: "result", status, data });
+      try {
+        controller.close();
+      } catch {
+        /* already closed */
+      }
+    },
+  });
+  return new Response(stream, {
+    headers: {
+      "Content-Type": `${NDJSON}; charset=utf-8`,
+      "Cache-Control": "no-store",
+      // Proxies (Render, nginx) must not buffer the stream.
+      "X-Accel-Buffering": "no",
+    },
+  });
+}
+
+type IdentifyOutcome = { status: number; data: IdentifyResponse };
 
 /** Shared per-request state. */
 interface IdentifyContext {
@@ -149,11 +195,20 @@ interface IdentifyContext {
   debugImages: string[];
   /** Fires when the client disconnects — stop spending quota and CPU. */
   signal?: AbortSignal;
+  /** Progress reporting for the page (no-op for plain JSON requests). */
+  stage: (stage: IdentifyStage, detail?: { current: number; total: number }) => void;
 }
 
 const IS_DEV = process.env.NODE_ENV === "development";
 
-async function runIdentify(tiktokUrl: string, excludeMalIds: number[], signal?: AbortSignal): Promise<Response> {
+async function runIdentify(
+  tiktokUrl: string,
+  excludeMalIds: number[],
+  signal?: AbortSignal,
+  onStage?: (e: StageEvent) => void
+): Promise<IdentifyOutcome> {
+  const stage = (s: IdentifyStage, detail?: { current: number; total: number }) =>
+    onStage?.({ type: "stage", stage: s, ...detail });
   const startedAt = Date.now();
   // An aborted request (user closed the app) has no time left: every loop that
   // spends trace.moe quota or AniList calls checks this before the next step.
@@ -163,17 +218,18 @@ async function runIdentify(tiktokUrl: string, excludeMalIds: number[], signal?: 
 
   try {
     let video: TikWMData;
+    stage("download");
     try {
       video = await fetchTikTokVideo(tiktokUrl.trim());
     } catch {
-      return Response.json(
-        {
+      return {
+        status: 422,
+        data: {
           success: false,
           results: [],
           error: "Could not download TikTok video. The video may be private or the URL is invalid.",
-        } satisfies IdentifyResponse,
-        { status: 422 }
-      );
+        },
+      };
     }
 
     const hashtags = extractHashtags(video.title);
@@ -197,6 +253,7 @@ async function runIdentify(tiktokUrl: string, excludeMalIds: number[], signal?: 
       startedAt,
       debugImages: [],
       signal,
+      stage,
     };
 
     const entries = isSlideshow ? await identifySlideshow(ctx) : await identifyVideo(ctx);
@@ -206,19 +263,23 @@ async function runIdentify(tiktokUrl: string, excludeMalIds: number[], signal?: 
       results.map((r) => `${r.title} [${r.matchSource} ${pct(r.similarity)}]`)
     );
 
+    stage("done");
     const devExtra = IS_DEV ? { debugImages: ctx.debugImages } : {};
-    return Response.json({
-      success: true,
-      results,
-      ...(results.length === 0 ? { error: EMPTY_MESSAGE } : {}),
-      ...devExtra,
-    } satisfies IdentifyResponse);
+    return {
+      status: 200,
+      data: {
+        success: true,
+        results,
+        ...(results.length === 0 ? { error: EMPTY_MESSAGE } : {}),
+        ...devExtra,
+      },
+    };
   } catch (err) {
     console.error("[identify] Unexpected error:", err);
-    return Response.json(
-      { success: false, results: [], error: "An unexpected error occurred. Please try again." } satisfies IdentifyResponse,
-      { status: 500 }
-    );
+    return {
+      status: 500,
+      data: { success: false, results: [], error: "An unexpected error occurred. Please try again." },
+    };
   }
 }
 
@@ -309,6 +370,7 @@ async function identifyVideo(ctx: IdentifyContext): Promise<RankedEntry[]> {
     .filter((u): u is string => !!u))];
 
   // Frames download while the text candidates resolve.
+  ctx.stage("frames");
   const frameDeadlineAt = ctx.startedAt + IDENTIFY_DEADLINE_MS - 18_000;
   const framesPromise = extractFrames(sources[0], video.duration, sources.slice(1), frameDeadlineAt, ctx.signal)
     .catch((err) => { console.warn("[identify] Frame extraction error:", err); return [] as ExtractedFrame[]; });
@@ -347,6 +409,7 @@ async function identifyVideo(ctx: IdentifyContext): Promise<RankedEntry[]> {
   };
 
   // Step 1 — text proposes, video confirms.
+  if (resolved.length > 0 && verifyFrames.length > 0) ctx.stage("verify");
   for (const rc of resolved.slice(0, MAX_VERIFY_CANDIDATES)) {
     const outcome = await verify(rc.media, `${rc.candidate.source}:"${rc.candidate.text}"`, rc.candidate.source);
     if (outcome?.verified) {
@@ -368,6 +431,7 @@ async function identifyVideo(ctx: IdentifyContext): Promise<RankedEntry[]> {
   const candidateIds = new Set(resolved.map((r) => r.media.id));
   let coverOnly = false;
 
+  if (frames.length > 0) ctx.stage("visual");
   for (let i = 0; i < frames.length; i++) {
     if (quotaDepleted || !hasTime() || searchesLeft <= 0) break;
     const { base64, variant, timestampSec } = frames[i];
@@ -446,6 +510,7 @@ async function identifyVideo(ctx: IdentifyContext): Promise<RankedEntry[]> {
   );
   const aiFrames = framesForAiIdentification(frames, 8);
   if (!confirmed && !creatorSuggestion && aiFrames.length > 0 && hasTime(7_000)) {
+    ctx.stage("ai");
     const aiEntry = await identifyWithAi(ctx, aiFrames, verify);
     if (aiEntry) entries.push(aiEntry);
   }
@@ -574,6 +639,7 @@ async function identifySlideshow(ctx: IdentifyContext): Promise<RankedEntry[]> {
 
   for (let i = 0; i < video.images!.length; i++) {
     if (!hasTime(5_000)) break;
+    ctx.stage("slides", { current: i + 1, total: video.images!.length });
     const label = `slide ${i + 1}`;
     const image = await fetchImage(video.images![i], label);
     if (!image) continue;
@@ -609,6 +675,7 @@ async function identifySlideshow(ctx: IdentifyContext): Promise<RankedEntry[]> {
     `[identify] Slideshow: ${video.images!.length} slides, ${MAX_TRACE_MOE_SEARCHES - searchesLeft} trace.moe search(es), ${aiReads} AI read(s)`
   );
 
+  ctx.stage("reading");
   const [slideResolved, otherResolved] = await Promise.all([
     resolveCandidates(slideCandidates, ctx.excluded),
     resolveAllCandidates(ctx),

@@ -316,6 +316,40 @@ describe("visual identification", () => {
   });
 });
 
+describe("streamed progress (plan item 6)", () => {
+  it("streams real stages then the result when the page asks for NDJSON", async () => {
+    const { url, ip } = nextIds();
+    vi.mocked(fetchTikTokVideo).mockResolvedValue(video({ title: "best fight #akamegakill" }));
+    vi.mocked(extractFrames).mockResolvedValue([frame(5), frame(10)]);
+    ani.page = [AKAME_MEDIA];
+    vi.mocked(searchByBuffer).mockResolvedValue(tm(hit(20613, 0.912, 7)));
+
+    const res = await POST(
+      new NextRequest("http://localhost/api/identify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/x-ndjson", "x-forwarded-for": ip },
+        body: JSON.stringify({ url }),
+      })
+    );
+    expect(res.headers.get("content-type")).toContain("application/x-ndjson");
+    const events = (await res.text()).trim().split("\n").map((l) => JSON.parse(l));
+
+    expect(events.filter((e) => e.type === "stage").map((e) => e.stage)).toEqual([
+      "start", "download", "frames", "verify", "done",
+    ]);
+    const result = events.at(-1);
+    expect(result).toMatchObject({ type: "result", status: 200 });
+    expect(result.data.results[0]).toMatchObject({ malId: 22199, similarity: 0.912 });
+  });
+
+  it("keeps plain JSON for callers that don't ask for the stream (eval, scripts)", async () => {
+    const { url, ip } = nextIds();
+    vi.mocked(fetchTikTokVideo).mockResolvedValue(video());
+    const res = await identify({ url }, ip);
+    expect(res.headers.get("content-type")).toContain("application/json");
+  });
+});
+
 describe("slideshows (plan item 5)", () => {
   const slides = (n: number) => Array.from({ length: n }, (_, i) => `https://p16.tiktokcdn.com/slide${i + 1}.jpg`);
 

@@ -21,8 +21,9 @@ import {
 import {
   LABEL_FINISHING,
   LABEL_PAUSED,
-  startSearchProgress,
+  startStageProgress,
 } from "@/lib/search-progress";
+import { identifyWithProgress } from "@/lib/identify-client";
 import type { AnimeResult } from "@/types";
 
 type Phase = "idle" | "searching" | "results" | "error";
@@ -97,11 +98,12 @@ export default function Home() {
     setError(null);
     setExpandedMalId(null);
 
-    const stopProgress = startSearchProgress((pct, label) => {
+    const progressCtl = startStageProgress((pct, label) => {
       if (searchId !== activeSearchIdRef.current) return;
       setProgress(pct);
       setProgressLabel(label);
     });
+    const stopProgress = () => progressCtl.stop();
 
     const visibilityTracker = trackHiddenDuringTask();
 
@@ -109,10 +111,9 @@ export default function Home() {
       const body: Record<string, unknown> = { url: searchUrl };
       if (excludeIds.length > 0) body.excludeMalIds = excludeIds;
 
-      const response = await fetch("/api/identify", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+      // Streams real stages ("Checking suggestions against the video…") until the result.
+      const { data } = await identifyWithProgress(body, (e) => {
+        if (searchId === activeSearchIdRef.current) progressCtl.setStage(e);
       });
 
       if (searchId !== activeSearchIdRef.current) {
@@ -123,8 +124,6 @@ export default function Home() {
       stopProgress();
       setProgress(100);
       setProgressLabel(LABEL_FINISHING);
-
-      const data = await response.json();
 
       pendingUpdateRef.current = setTimeout(() => {
         if (searchId !== activeSearchIdRef.current) return;
