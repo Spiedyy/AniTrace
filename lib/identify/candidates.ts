@@ -94,15 +94,19 @@ export function buildTextCandidates(input: {
     add({ text: caption, source: "caption", priority: 1 });
   }
 
+  // Explicit answers first (strength 3: "name: X", replies to "name?"), then
+  // quoted titles / named answers in busy threads (2). Likes only break ties.
+  const strength = (c: TikCommentCandidate) => c.strength ?? (c.fromNamePattern ? 2 : 0);
   const strong = input.comments
-    .filter((c) => c.fromNamePattern)
-    .sort((a, b) => b.likes - a.likes)
+    .filter((c) => strength(c) >= 2)
+    .sort((a, b) => strength(b) - strength(a) || b.likes - a.likes)
     .slice(0, CANDIDATE_LIMITS.strongComments);
-  for (const c of strong) add({ text: c.text, source: "comments", priority: 2 });
+  for (const c of strong) add({ text: c.text, source: "comments", priority: strength(c) === 3 ? 2 : 2.5 });
 
+  // Weak: "it's X" at top level, plain replies in reaction threads, popular comments.
   const weak = input.comments
-    .filter((c) => !c.fromNamePattern && c.likes >= CANDIDATE_LIMITS.weakCommentMinLikes)
-    .sort((a, b) => b.likes - a.likes)
+    .filter((c) => strength(c) < 2 && c.likes >= CANDIDATE_LIMITS.weakCommentMinLikes)
+    .sort((a, b) => strength(b) - strength(a) || b.likes - a.likes)
     .slice(0, CANDIDATE_LIMITS.weakComments);
   for (const c of weak) add({ text: c.text, source: "comments", priority: 3 });
 

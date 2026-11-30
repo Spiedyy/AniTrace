@@ -26,6 +26,12 @@ Handoff from a code review (Nov 2026). Read this, plus `AGENTS.md`, before chang
 2. **Get an eval baseline before changing any matching logic.** Fill `eval/fixtures.json` (20–30 real TikToks, tagged plain/edited/mirrored/reaction/slideshow), set `IDENTIFY_PER_IP_PER_HOUR=1000` and `IDENTIFY_GLOBAL_PER_HOUR=1000` in `.env.local`, restart `pnpm dev`, run `pnpm eval`. Re-run after each matching change and compare `eval/results/*.json`. Ask the owner before spending a lot of quota.
 3. Incremental changes, keep tests green, add tests for every fix. No big rewrites beyond what's listed.
 
+## Status (updated 2026-11-30)
+- Done: first batch committed; items **1** (band + mirrored band frames), **2** (text proposes, video confirms; `lib/identify/*`), **3** (comment strength levels). Extra: local title index (`data/title-index.json`, ODbL), AniList batching/limiter, Jikan timeout, eval quota guard.
+- Eval (14 fixtures): baseline 2/10 → 12/14 top-1, but the last run had no trace.moe quota (text only). Rerun after the quota frees up: restart `pnpm dev`, `pnpm eval -- --dry-run`, then `pnpm eval`.
+- trace.moe key: 1,000 searches / 24 h, **concurrency 1**, shared with the live app (item 4's "2 at a time" is not possible).
+- Next: item **4** (performance), then 5–9.
+
 ## Next batch (this month), in order
 1. **Frame sampling for edits** (`lib/frame-extractor.ts`): on Render only 3 timestamps × `full`/`bottomRight` are searched; `center` is never used (scene detection off). Add a 16:9 band crop of the 9:16 frame (`crop=iw:trunc(iw*9/32)*2:0:trunc((ih-iw*9/16)/4)*2`) and an `hflip` variant; use `["band","full","bandFlip"]` on constrained hosts and 5 timestamps. Measure with the eval.
 2. **Text proposes, video confirms** (+ measured %): text/hashtag/comment/AI candidates currently end the search with hardcoded similarity (0.70–0.93) and no visual check (`route.ts` early exits; `titleOverlap` passes on one 4+ letter word). Change to: resolve candidates via AniList (one query gives AniList id + `idMal` + display fields), verify with trace.moe **restricted to that anime** (confirm the `anilistID` search parameter in trace.moe's API docs first), accept with the measured similarity. Unverified candidates: `similarity: null`, `matchSource: "text"`, shown as "Suggested by comments" with no % badge, ranked below verified ones. Do this while splitting `route.ts` into `lib/identify/{candidates,verify,resolve,rank}.ts`.

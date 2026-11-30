@@ -5,11 +5,32 @@ export interface TikComment {
   replyCount: number;
 }
 
+/**
+ * How much a comment-derived title can be trusted:
+ *   3 — explicit answer: "name: X" / "sauce: X", or an answer in the replies to a
+ *       "name?" question
+ *   2 — a quoted title at top level, or a named answer ("it's X") in a busy
+ *       non-question thread
+ *   1 — "it's X" at top level, or a plain short reply in a busy thread
+ *       ("OMG GREEN YURI AND AVRIL LAVIGNE" under a reaction comment)
+ *   0 — heuristic: any popular short comment
+ */
+export type CommentStrength = 0 | 1 | 2 | 3;
+
 export interface TikCommentCandidate {
   text: string;
   likes: number;
+  strength: CommentStrength;
+  /** strength ≥ 2 — kept for older callers. */
   fromNamePattern: boolean;
 }
+
+const candidate = (text: string, likes: number, strength: CommentStrength): TikCommentCandidate => ({
+  text,
+  likes,
+  strength,
+  fromNamePattern: strength >= 2,
+});
 
 /** Fetch top-level comments for a TikTok video via TikWM. */
 export async function fetchComments(tiktokUrl: string, count = 50): Promise<TikComment[]> {
@@ -187,8 +208,24 @@ function extractItsTitle(text: string): string | null {
     /(?:^|[\s,])(?:it'?s|its|this\s+is|that'?s|thats|called|named)\s+(.{2,50})$/i
   );
   if (!match) return null;
+  // "it's so peak", "that's crazy", "it's giving…" are reactions, not titles.
+  const first = match[1].trim().split(/\s+/)[0]?.toLowerCase().replace(/[^a-z]/g, "") ?? "";
+  if (
+    SKIP_FIRST_WORDS.has(first) ||
+    GENERIC_TITLE_WORDS.has(first) ||
+    REACTION_WORDS.has(first) ||
+    IT_IS_FILLER.has(first)
+  ) {
+    return null;
+  }
   return cleanTitleCandidate(match[1]);
 }
+
+/** Words that follow "it's" in reactions, never at the start of a title. */
+const IT_IS_FILLER = new Set([
+  "giving", "peak", "over", "gonna", "going", "just", "literally", "actually", "always",
+  "never", "been", "getting", "kinda", "lowkey", "highkey", "all", "about", "because",
+]);
 
 /** Extract quoted title text: "Akame ga Kill!" */
 function extractQuotedTitle(text: string): string | null {
@@ -215,15 +252,18 @@ export function extractNameCandidates(comments: TikComment[]): TikCommentCandida
   const results: TikCommentCandidate[] = [];
 
   for (const { text, likes } of comments) {
-    const title = extractNameAnswer(text) ?? extractItsTitle(text) ?? extractQuotedTitle(text);
+    const answer = extractNameAnswer(text);
+    const quoted = answer ? null : extractQuotedTitle(text);
+    const its = answer || quoted ? null : extractItsTitle(text);
+    const title = answer ?? quoted ?? its;
     if (!title) continue;
     const key = title.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
-    results.push({ text: title, likes, fromNamePattern: true });
+    results.push(candidate(title, likes, answer ? 3 : quoted ? 2 : 1));
   }
 
-  return results.sort((a, b) => b.likes - a.likes);
+  return results.sort((a, b) => b.strength - a.strength || b.likes - a.likes);
 }
 
 // ── Direct reply extraction ─────────────────────────────────────────────────
@@ -232,19 +272,23 @@ export function extractNameCandidates(comments: TikComment[]): TikCommentCandida
  * Extract title candidates from replies under a name-question (or high-reply) parent.
  * Plain short replies like "kill blue" count — the reply context is the signal.
  */
-export function extractDirectReplyCandidates(replies: TikComment[]): TikCommentCandidate[] {
+export function extractDirectReplyCandidates(
+  replies: TikComment[],
+  parentIsNameQuestion = true
+): TikCommentCandidate[] {
   const seen = new Set<string>();
   const results: TikCommentCandidate[] = [];
 
   const sorted = [...replies].sort((a, b) => b.likes - a.likes);
 
   for (const { text, likes } of sorted) {
-    const named = extractNameAnswer(text) ?? extractItsTitle(text) ?? extractQuotedTitle(text);
+    const explicit = extractNameAnswer(text);
+    const named = explicit ?? extractItsTitle(text) ?? extractQuotedTitle(text);
     if (named) {
       const key = named.toLowerCase();
       if (!seen.has(key)) {
         seen.add(key);
-        results.push({ text: named, likes, fromNamePattern: true });
+        results.push(candidate(named, likes, explicit || parentIsNameQuestion ? 3 : 2));
       }
       continue;
     }
@@ -270,7 +314,8 @@ export function extractDirectReplyCandidates(replies: TikComment[]): TikCommentC
     if (seen.has(key)) continue;
     seen.add(key);
 
-    results.push({ text: cleaned, likes, fromNamePattern: true });
+    // A plain short reply is an answer only when someone asked for the name.
+    results.push(candidate(cleaned, likes, parentIsNameQuestion ? 2 : 1));
   }
 
   return results;
@@ -335,7 +380,7 @@ export async function collectReplyCandidates(
   const batches = await Promise.all(
     parents.map(async (parent) => {
       const replies = await fetchCommentReplies(tiktokUrl, parent.id);
-      const found = extractDirectReplyCandidates(replies);
+      const found = extractDirectReplyCandidates(replies, isNameQuestion(parent.text));
       if (found.length > 0) {
         console.log(
           `[comments] Reply answers under "${parent.text.slice(0, 40)}" ` +
@@ -344,17 +389,13 @@ export async function collectReplyCandidates(
         );
       }
       // Boost likes by parent popularity so viral reply threads sort higher.
-      return found.map((c) => ({
-        ...c,
-        likes: c.likes + Math.min(parent.likes, 500),
-        fromNamePattern: true as const,
-      }));
+      return found.map((c) => ({ ...c, likes: c.likes + Math.min(parent.likes, 500) }));
     })
   );
 
   const seen = new Set<string>();
   const merged: TikCommentCandidate[] = [];
-  for (const c of batches.flat().sort((a, b) => b.likes - a.likes)) {
+  for (const c of batches.flat().sort((a, b) => b.strength - a.strength || b.likes - a.likes)) {
     const key = c.text.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
@@ -402,7 +443,7 @@ export function extractCandidatesFromComments(comments: TikComment[]): TikCommen
     if (seen.has(normalised)) continue;
     seen.add(normalised);
 
-    candidates.push({ text: cleaned, likes, fromNamePattern: false });
+    candidates.push(candidate(cleaned, likes, 0));
     if (candidates.length >= 5) break;
   }
 

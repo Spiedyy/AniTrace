@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { extractTitleCandidates } from "@/lib/title-parser";
+import { buildTextCandidates } from "@/lib/identify/candidates";
 import {
   extractNameCandidates,
   extractCandidatesFromComments,
+  extractDirectReplyCandidates,
   isNameQuestion,
   isPlausibleAnimeTitle,
   selectCommentsForReplyFetch,
@@ -70,5 +72,52 @@ describe("comment name answers", () => {
       c("Chainsaw Man supremacy", 40),
     ]);
     expect(out.map((x) => x.text)).toEqual(["Chainsaw Man supremacy"]);
+    expect(out[0].strength).toBe(0);
+  });
+});
+
+describe("comment strength (plan item 3)", () => {
+  it("ranks an explicit 'name:' answer above a popular \"it's X\"", () => {
+    const out = extractNameCandidates([
+      c("it's Hunter x Hunter", 900),
+      c("name: Akame ga Kill", 5),
+      c('"Frieren" is peak', 50),
+    ]);
+    expect(out.map((x) => [x.text, x.strength])).toEqual([
+      ["Akame ga Kill", 3],
+      ["Frieren", 2],
+      ["Hunter x Hunter", 1],
+    ]);
+    expect(out.find((x) => x.strength === 1)?.fromNamePattern).toBe(false);
+  });
+
+  it("ignores \"it's\" reactions that are not titles", () => {
+    const texts = ["it's so peak", "it's giving main character", "that's crazy", "its literally me"];
+    expect(extractNameCandidates(texts.map((t) => c(t, 100)))).toEqual([]);
+  });
+
+  it("trusts plain replies only under a name question", () => {
+    // ("OMG GREEN YURI …" is dropped before this: replies starting with "omg" are reactions)
+    const replies = [c("Kill Blue", 40), c("Akame ga Kill", 206)];
+    expect(extractDirectReplyCandidates(replies, true).map((x) => x.strength)).toEqual([2, 2]);
+    expect(extractDirectReplyCandidates(replies, false).map((x) => x.strength)).toEqual([1, 1]);
+    // explicit answers are strong in any thread
+    expect(extractDirectReplyCandidates([c("name: Kill Blue", 3)], false)[0].strength).toBe(3);
+  });
+
+  it("weak comment candidates go after strong ones and need likes", () => {
+    const list = buildTextCandidates({
+      hashtags: [],
+      captionCandidates: [],
+      comments: [
+        { text: "OMG GREEN YURI", likes: 206, strength: 1, fromNamePattern: false },
+        { text: "Kill Blue", likes: 3, strength: 3, fromNamePattern: true },
+        { text: "uh huh", likes: 2, strength: 0, fromNamePattern: false },
+      ],
+    });
+    expect(list.map((x) => [x.text, x.priority])).toEqual([
+      ["Kill Blue", 2],
+      ["OMG GREEN YURI", 3],
+    ]);
   });
 });
