@@ -6,7 +6,7 @@ import SearchBar from "./components/SearchBar";
 import ProgressBar from "./components/ProgressBar";
 import ResultCard from "./components/ResultCard";
 import MalLoginButton from "./components/MalLoginButton";
-import Toast from "./components/Toast";
+import Toast, { type ToastAction } from "./components/Toast";
 import { parseSharedTikTokUrl } from "@/lib/tiktok-url";
 import {
   listenForShareHandoff,
@@ -43,7 +43,8 @@ export default function Home() {
   // Track the expanded card by MAL id, not list index — dismissing a card
   // shifts indexes and used to expand the wrong card.
   const [expandedMalId, setExpandedMalId] = useState<number | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ message: string; action?: ToastAction } | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [watchlistStateByMalId, setWatchlistStateByMalId] = useState<Record<number, WatchlistActionState>>({});
   const pendingUpdateRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeSearchIdRef = useRef(0);
@@ -56,9 +57,15 @@ export default function Home() {
   /** Set when MAL sent us back here (redirect login) — a pending save may be waiting. */
   const [returnedFromLogin, setReturnedFromLogin] = useState(false);
 
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    setTimeout(() => setToast(null), 3000);
+  const showToast = useCallback((message: string, action?: ToastAction) => {
+    // Reset the timer: an older toast's timeout must not hide this one early.
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToast({ message, action });
+    toastTimerRef.current = setTimeout(() => setToast(null), action ? 6000 : 3000);
+  }, []);
+  const hideToast = useCallback(() => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToast(null);
   }, []);
 
   // Check login state and handle OAuth redirects on mount
@@ -255,13 +262,36 @@ export default function Home() {
     await runSearch(url.trim());
   }, [url, phase, runSearch]);
 
-  const handleMarkIncorrect = useCallback((malId: number) => {
-    setDismissedMalIds((prev) => new Set([...prev, malId]));
-  }, []);
+  const handleMarkIncorrect = useCallback(
+    (malId: number) => {
+      setDismissedMalIds((prev) => new Set([...prev, malId]));
+      const hidden = results.find((r) => r.malId === malId);
+      const title = hidden ? hidden.titleEnglish || hidden.title : "Result";
+      showToast(`Hid "${title}"`, {
+        label: "Undo",
+        onClick: () => {
+          setDismissedMalIds((prev) => {
+            const next = new Set(prev);
+            next.delete(malId);
+            return next;
+          });
+          hideToast();
+        },
+      });
+    },
+    [results, showToast, hideToast]
+  );
 
   const handleRetry = useCallback(() => {
     runSearch(url.trim(), [...dismissedMalIds]);
   }, [url, runSearch, dismissedMalIds]);
+
+  /** "Not these? Search again": look for other anime, excluding everything shown so far. */
+  const handleSearchAgain = useCallback(() => {
+    const excluded = [...new Set([...dismissedMalIds, ...results.map((r) => r.malId)])];
+    setDismissedMalIds(new Set(excluded)); // the user said these are wrong: show only new ones
+    runSearch(url.trim(), excluded);
+  }, [url, runSearch, dismissedMalIds, results]);
 
   const handleAddToList = useCallback(
     async (malId: number, title: string) => {
@@ -593,6 +623,27 @@ export default function Home() {
               </div>
             )}
 
+            {!allDismissed && (
+              <div style={{ marginTop: "16px", textAlign: "center" }}>
+                <button
+                  type="button"
+                  onClick={handleSearchAgain}
+                  style={{
+                    padding: "8px 16px",
+                    borderRadius: "10px",
+                    background: "var(--color-background-secondary)",
+                    color: "var(--color-text-secondary)",
+                    fontSize: "13px",
+                    fontWeight: 500,
+                    border: "1px solid var(--color-border-tertiary)",
+                    cursor: "pointer",
+                  }}
+                >
+                  Not the right anime? Search again
+                </button>
+              </div>
+            )}
+
             <div
               style={{
                 marginTop: "20px",
@@ -673,7 +724,7 @@ export default function Home() {
         (<a href="https://opendatacommons.org/licenses/odbl/1-0/" style={{ color: "inherit" }}>ODbL</a>).
       </footer>
 
-      <Toast message={toast} />
+      <Toast message={toast?.message ?? null} action={toast?.action} />
     </div>
   );
 }
