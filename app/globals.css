@@ -1,17 +1,23 @@
 @import "tailwindcss";
 
+/*
+ * Text colours meet WCAG AA (4.5:1) on both background-primary and
+ * background-secondary, in light and dark mode (checked 2026-11-30).
+ */
 :root {
   --color-background-primary: #ffffff;
   --color-background-secondary: #f4f4f5;
+  --color-background-tertiary: #e4e4e7;
   --color-background-success: #f0fdf4;
   --color-background-info: #eff6ff;
   --color-background-warning: #fffbeb;
   --color-text-primary: #09090b;
   --color-text-secondary: #52525b;
-  --color-text-tertiary: #a1a1aa;
-  --color-text-success: #16a34a;
+  --color-text-tertiary: #6b6b73;
+  --color-text-success: #15803d;
   --color-text-info: #2563eb;
-  --color-text-warning: #d97706;
+  --color-text-warning: #b45309;
+  --color-accent: #4f46e5;
   --color-border-tertiary: #e4e4e7;
   --color-border-secondary: #d4d4d8;
 }
@@ -20,17 +26,19 @@
   :root {
     --color-background-primary: #09090b;
     --color-background-secondary: #18181b;
+    --color-background-tertiary: #27272a;
     --color-background-success: #052e16;
     --color-background-info: #1e3a5f;
     --color-background-warning: #1c1400;
     --color-text-primary: #fafafa;
     --color-text-secondary: #a1a1aa;
-    --color-text-tertiary: #71717a;
+    --color-text-tertiary: #8f8f99;
     --color-text-success: #4ade80;
     --color-text-info: #93c5fd;
     --color-text-warning: #fbbf24;
     --color-border-tertiary: #27272a;
     --color-border-secondary: #3f3f46;
+    --color-accent: #4f46e5;
   }
 }
 

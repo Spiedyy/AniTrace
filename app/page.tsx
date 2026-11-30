@@ -258,12 +258,13 @@ export default function Home() {
     })();
   }, [handleIncomingShare]);
 
-  const handleSearch = useCallback(async () => {
-    if (!url.trim() || phase === "searching") return;
+  const handleSearch = useCallback(async (override?: string) => {
+    const target = (override ?? url).trim();
+    if (!target || phase === "searching") return;
     setResults([]);
     setDismissedMalIds(new Set());
     setWatchlistStateByMalId({});
-    await runSearch(url.trim());
+    await runSearch(target);
   }, [url, phase, runSearch]);
 
   const handleMarkIncorrect = useCallback(
@@ -490,7 +491,7 @@ export default function Home() {
                   borderRadius: "8px",
                   border: "1px solid var(--color-border-tertiary)",
                   objectFit: "contain",
-                  background: "var(--color-bg-secondary)",
+                  background: "var(--color-background-secondary)",
                 }}
               />
             ))}

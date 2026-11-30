@@ -113,6 +113,8 @@ export default function ResultCard({
   onToggle,
 }: ResultCardProps) {
   const displayTitle = anime.titleEnglish || anime.title;
+  const detailsId = `anime-details-${anime.malId}`;
+  const toggleId = `anime-toggle-${anime.malId}`;
   const subTitle = anime.titleJapanese || anime.title;
   const isActionDisabled =
     watchlistActionState === "saving" ||
@@ -195,16 +197,32 @@ export default function ResultCard({
             }}
           >
             <div>
-              <h3
-                style={{
-                  margin: 0,
-                  fontSize: "17px",
-                  fontWeight: 600,
-                  color: "var(--color-text-primary)",
-                  lineHeight: 1.3,
-                }}
-              >
-                {displayTitle}
+              {/* Accordion pattern: the heading holds the real toggle button. */}
+              <h3 style={{ margin: 0, fontSize: "17px", fontWeight: 600, lineHeight: 1.3 }}>
+                <button
+                  id={toggleId}
+                  type="button"
+                  aria-expanded={expanded}
+                  aria-controls={detailsId}
+                  onClick={(e) => {
+                    e.stopPropagation(); // the card's own click handler would toggle twice
+                    onToggle();
+                  }}
+                  style={{
+                    padding: 0,
+                    border: "none",
+                    background: "none",
+                    font: "inherit",
+                    color: "var(--color-text-primary)",
+                    textAlign: "left",
+                    cursor: "pointer",
+                  }}
+                >
+                  {displayTitle}
+                  <span style={{ position: "absolute", width: 1, height: 1, overflow: "hidden", clip: "rect(0,0,0,0)" }}>
+                    {expanded ? " — hide details" : " — show details"}
+                  </span>
+                </button>
               </h3>
               <p
                 style={{
@@ -223,6 +241,8 @@ export default function ResultCard({
                 <Badge>{suggestionLabel(anime.suggestedBy)}</Badge>
               )}
               <motion.button
+                type="button"
+                aria-label={`Not this anime: ${displayTitle}`}
                 onClick={(e) => {
                   e.stopPropagation();
                   onMarkIncorrect(anime.malId);
@@ -277,6 +297,7 @@ export default function ResultCard({
 
           {/* Always visible: saving is the main action after finding the anime. */}
           <motion.button
+            type="button"
             onClick={(e) => {
               e.stopPropagation();
               const title = anime.titleEnglish || anime.title;
@@ -295,7 +316,7 @@ export default function ResultCard({
               borderRadius: "10px",
               background: isActionDisabled
                 ? "var(--color-background-secondary)"
-                : "linear-gradient(90deg, #6366f1, #a855f7)",
+                : "linear-gradient(90deg, #4f46e5, #9333ea)", // white text ≥ 5.4:1
               color: isActionDisabled ? "var(--color-text-secondary)" : "#fff",
               fontSize: "13px",
               fontWeight: 500,
@@ -326,6 +347,9 @@ export default function ResultCard({
         {expanded && (
           <motion.div
             key="expanded"
+            id={detailsId}
+            role="region"
+            aria-labelledby={toggleId}
             initial={{ height: 0, opacity: 0 }}
             animate={{ height: "auto", opacity: 1 }}
             exit={{ height: 0, opacity: 0 }}
