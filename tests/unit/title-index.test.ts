@@ -94,4 +94,34 @@ describe("the committed data/title-index.json", () => {
     expect1("sparemegreatlord", [44406]);
     expect1("tensura", [37430]);
   });
+
+  it("prefers the TV series and the newer show for ambiguous slide titles", () => {
+    const top = (q: string) => lookupCompactTitle(q)?.[0]?.malId;
+    // A TV entry (2026 Season 2 also carries the plain title), never the 2016 special.
+    expect([61967, 34572]).toContain(top("blackclover"));
+    expect(lookupCompactTitle("blackclover")?.[0].format).toBe("T");
+    expect(top("ulysses")).toBe(36510); // 2018, not "Ulysses 31" (1981)
+    expect(top("fruitsbasket")).toBe(38680); // 2019 remake
+    expect(top("magicknightrayearth")).toBe(59204); // 2026 remake
+  });
+});
+
+describe("tie-breaks", () => {
+  afterEach(() => setTitleIndexForTests(null));
+
+  it("TV beats a special, then the newer entry wins", () => {
+    setTitleIndexForTests([
+      [1, 11, "blackclover", "S", 2016],
+      [2, 12, "blackclover", "T", 2017],
+      [3, 13, "ulysses", "T", 1981],
+      [4, 14, "ulysses", "T", 2018],
+    ]);
+    expect(lookupCompactTitle("blackclover")?.map((h) => h.malId)).toEqual([12, 11]);
+    expect(lookupCompactTitle("ulysses")?.map((h) => h.malId)).toEqual([14, 13]);
+  });
+
+  it("still reads old index files without format/year", () => {
+    setTitleIndexForTests([[1, 11, "kingsgame"]]);
+    expect(lookupCompactTitle("kingsgame")?.[0]).toMatchObject({ malId: 11, format: "U", year: 0 });
+  });
 });

@@ -20,9 +20,18 @@ export interface IndexHit {
   score: 1 | 2 | 3;
   /** Length of the matched compact title — shorter usually means the first season. */
   titleLength: number;
+  /** T=TV, N=ONA, M=MOVIE, O=OVA, S=SPECIAL, X=MUSIC, U=unknown. */
+  format: string;
+  /** Start year, 0 when unknown. */
+  year: number;
 }
 
-interface Entry { anilistId: number; malId: number }
+type RawEntry = [number, number, string, string?, number?];
+interface Entry { anilistId: number; malId: number; format: string; year: number }
+
+/** TV first: "Black Clover" must not resolve to "Black Clover: Jump Festa 2016 Special". */
+const FORMAT_RANK: Record<string, number> = { T: 0, N: 1, M: 2, U: 2, O: 3, S: 4, X: 5 };
+const formatRank = (f: string) => FORMAT_RANK[f] ?? 2;
 
 interface LoadedIndex {
   byKey: Map<string, Entry[]>;
@@ -34,14 +43,15 @@ let testOverride: LoadedIndex | "unavailable" | null = null;
 
 const INDEX_PATH = path.join(process.cwd(), "data", "title-index.json");
 
-function build(entries: [number, number, string][]): LoadedIndex {
+function build(entries: RawEntry[]): LoadedIndex {
   const byKey = new Map<string, Entry[]>();
-  for (const [anilistId, malId, keys] of entries) {
+  for (const [anilistId, malId, keys, format = "U", year = 0] of entries) {
+    const entry = { anilistId, malId, format, year };
     for (const key of keys.split("|")) {
       if (!key) continue;
       const list = byKey.get(key);
-      if (list) list.push({ anilistId, malId });
-      else byKey.set(key, [{ anilistId, malId }]);
+      if (list) list.push(entry);
+      else byKey.set(key, [entry]);
     }
   }
   return { byKey, sortedKeys: [...byKey.keys()].sort() };
@@ -52,7 +62,7 @@ function load(): LoadedIndex | null {
   if (testOverride) return testOverride;
   if (loaded !== undefined) return loaded;
   try {
-    const json = JSON.parse(readFileSync(INDEX_PATH, "utf8")) as { entries: [number, number, string][] };
+    const json = JSON.parse(readFileSync(INDEX_PATH, "utf8")) as { entries: RawEntry[] };
     loaded = build(json.entries);
     console.log(`[title-index] loaded ${json.entries.length} anime, ${loaded.byKey.size} titles`);
   } catch (err) {
@@ -66,7 +76,7 @@ function load(): LoadedIndex | null {
  * Test hook: use these entries instead of data/title-index.json,
  * "unavailable" to simulate a missing index, or null for the real file.
  */
-export function setTitleIndexForTests(entries: [number, number, string][] | "unavailable" | null) {
+export function setTitleIndexForTests(entries: RawEntry[] | "unavailable" | null) {
   testOverride = entries === "unavailable" ? "unavailable" : entries ? build(entries) : null;
 }
 
@@ -89,7 +99,7 @@ const MIN_PREFIX_QUERY = 8;
 
 /**
  * Every anime whose compact title matches `compactQuery`, best first
- * (score, then shortest title, then oldest AniList id). Null when the index
+ * (score, format, shortest title, newest year). Null when the index
  * isn't available, so callers can fall back to AniList search.
  */
 export function lookupCompactTitle(compactQuery: string, excludedMal: Set<number> = new Set()): IndexHit[] | null {
@@ -103,7 +113,7 @@ export function lookupCompactTitle(compactQuery: string, excludedMal: Set<number
       if (excludedMal.has(e.malId)) continue;
       const prev = hits.get(e.anilistId);
       if (!prev || score > prev.score || (score === prev.score && titleLength < prev.titleLength)) {
-        hits.set(e.anilistId, { anilistId: e.anilistId, malId: e.malId, score, titleLength });
+        hits.set(e.anilistId, { anilistId: e.anilistId, malId: e.malId, score, titleLength, format: e.format, year: e.year });
       }
     }
   };
@@ -128,7 +138,15 @@ export function lookupCompactTitle(compactQuery: string, excludedMal: Set<number
     if (index.byKey.has(key)) add(index.byKey.get(key), 1, len);
   }
 
+  // Best match, then TV over specials/OVAs, then the shortest title (first
+  // season), then the newer entry ("Fruits Basket" 2019 over 2001, "Ulysses"
+  // 2018 over "Ulysses 31" 1981 — TikTok posts are mostly about recent shows).
   return [...hits.values()].sort(
-    (a, b) => b.score - a.score || a.titleLength - b.titleLength || a.anilistId - b.anilistId
+    (a, b) =>
+      b.score - a.score ||
+      formatRank(a.format) - formatRank(b.format) ||
+      a.titleLength - b.titleLength ||
+      b.year - a.year ||
+      a.anilistId - b.anilistId
   );
 }

@@ -80,9 +80,44 @@ function bestHashtagMatch(tag: string, list: AniListMedia[], excluded: Set<numbe
   return best?.media ?? null;
 }
 
-function titleMatch(text: string, page: AniListMedia[] | null, excluded: Set<number>): ResolvedMedia | null {
+const WEAK_WORDS = new Set([
+  "the", "and", "for", "with", "from", "this", "that", "anime", "season", "part", "movie",
+  "love", "girl", "boy", "cute", "best", "good", "great", "really", "just", "like",
+]);
+
+/**
+ * Strict match for free-text from comments and captions, where one shared word
+ * is not enough ("a Nonsexual Yuri" must not become "Yuri Is My Job!",
+ * "cover" not "Collar×Malice: deep cover"). Passes when:
+ *  - the text contains a whole title, or a title contains the whole text
+ *    (compact, 6+ chars: "Spare Me Great Lord Season 3" ⊃ "Spare Me, Great Lord!"), or
+ *  - at least two distinctive words (4+ letters) of the text appear in one title.
+ */
+export function strongTitleMatch(text: string, media: AniListMedia): boolean {
+  const t = compactTitle(text);
+  const titles = allTitles(media);
+  for (const title of titles) {
+    const c = compactTitle(title);
+    if (c.length >= 6 && t.includes(c)) return true;
+    if (t.length >= 6 && c.includes(t)) return true;
+  }
+  const toWords = (s: string) => s.toLowerCase().normalize("NFKD").replace(/[^a-z0-9\s]/g, " ");
+  const words = [...new Set(toWords(text).split(/\s+/).filter((w) => w.length >= 4 && !WEAK_WORDS.has(w)))];
+  return titles.some((title) => {
+    const haystack = ` ${toWords(title)} `;
+    return words.filter((w) => haystack.includes(` ${w}`)).length >= 2;
+  });
+}
+
+function titleMatch(
+  text: string,
+  page: AniListMedia[] | null,
+  excluded: Set<number>,
+  strict: boolean
+): ResolvedMedia | null {
   const media = page?.[0];
   if (!isUsable(media) || excluded.has(media.idMal)) return null;
+  if (strict) return strongTitleMatch(text, media) ? media : null;
   const overlaps = titleOverlap(text, {
     title: media.title.romaji,
     title_english: media.title.english,
@@ -90,6 +125,9 @@ function titleMatch(text: string, page: AniListMedia[] | null, excluded: Set<num
   });
   return overlaps ? media : null;
 }
+
+/** Comments and caption prose are noisy; AI and slide text name real titles. */
+const isNoisySource = (c: TextCandidate) => c.source === "comments" || c.source === "caption";
 
 /** Hashtags that get first-word guesses when the raw tag finds nothing (each guess round costs 1 point per tag). */
 export const MAX_PREFIX_HASHTAGS = 2;
@@ -150,7 +188,7 @@ export async function resolveCandidates(
   rest.forEach((c, i) => {
     const media = c.hashtag
       ? bestHashtagMatch(c.hashtag, pages[i] ?? [], excluded)
-      : titleMatch(c.text, pages[i], excluded);
+      : titleMatch(c.text, pages[i], excluded, isNoisySource(c));
     if (media) found.set(c, media);
   });
 
@@ -185,7 +223,7 @@ export async function resolveHashtag(tag: string, excluded: Set<number>): Promis
 
 /** Resolve a free-text title (caption, comment, AI answer). Requires a real title overlap. */
 export async function resolveTitle(text: string, excluded: Set<number>): Promise<ResolvedMedia | null> {
-  const [r] = await resolveCandidates([{ text, source: "caption", priority: 0 }], excluded);
+  const [r] = await resolveCandidates([{ text, source: "ai", priority: 0 }], excluded);
   return r?.media ?? null;
 }
 

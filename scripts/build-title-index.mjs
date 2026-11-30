@@ -67,7 +67,10 @@ if (sha !== EXPECTED_SHA256) {
 const db = JSON.parse(zlib.zstdDecompressSync(raw).toString("utf8"));
 console.log(`anime-offline-database ${db.lastUpdate}: ${db.data.length} entries`);
 
-/** anilistId → { mal, keys:Set } */
+/** Format codes kept in the index (tie-break: a TV series beats a special with the same title). */
+const FORMAT_CODE = { TV: "T", TV_SHORT: "T", ONA: "N", MOVIE: "M", OVA: "O", SPECIAL: "S", MUSIC: "X", UNKNOWN: "U" };
+
+/** anilistId → { mal, keys:Set, format, year } */
 const byAniList = new Map();
 let skippedAdult = 0;
 for (const e of db.data) {
@@ -75,7 +78,12 @@ for (const e of db.data) {
   const mal = idFrom(e.sources ?? [], "myanimelist\\.net");
   if (!anilist || !mal) continue;
   if ((e.tags ?? []).includes("hentai")) { skippedAdult++; continue; }
-  byAniList.set(anilist, { mal, keys: new Set(keysFor([e.title, ...(e.synonyms ?? [])])) });
+  byAniList.set(anilist, {
+    mal,
+    keys: new Set(keysFor([e.title, ...(e.synonyms ?? [])])),
+    format: FORMAT_CODE[e.type] ?? "U",
+    year: e.animeSeason?.year ?? 0,
+  });
 }
 console.log(`  kept ${byAniList.size} with both AniList and MAL ids (skipped ${skippedAdult} adult)`);
 
@@ -85,7 +93,7 @@ async function anilistPage(page, filter) {
     Page(page: $page, perPage: 50) {
       pageInfo { hasNextPage }
       media(type: ANIME, isAdult: false, ${filter}) {
-        id idMal title { romaji english } synonyms
+        id idMal format seasonYear startDate { year } title { romaji english } synonyms
       }
     }
   }`;
@@ -117,8 +125,17 @@ if (useAniList) {
         if (!m.idMal) continue;
         const keys = keysFor([m.title.romaji, m.title.english, ...(m.synonyms ?? [])]);
         const entry = byAniList.get(m.id);
-        if (entry) { keys.forEach((k) => entry.keys.add(k)); merged++; }
-        else { byAniList.set(m.id, { mal: m.idMal, keys: new Set(keys) }); added++; }
+        const format = FORMAT_CODE[m.format] ?? "U";
+        const year = m.seasonYear ?? m.startDate?.year ?? 0;
+        if (entry) {
+          keys.forEach((k) => entry.keys.add(k));
+          if (entry.format === "U") entry.format = format;
+          if (!entry.year) entry.year = year;
+          merged++;
+        } else {
+          byAniList.set(m.id, { mal: m.idMal, keys: new Set(keys), format, year });
+          added++;
+        }
       }
       process.stdout.write(`\r  AniList ${filter}: page ${page}`);
       if (!p.pageInfo.hasNextPage) break;
@@ -133,13 +150,13 @@ if (useAniList) {
 const entries = [...byAniList.entries()]
   .filter(([, v]) => v.keys.size > 0)
   .sort((a, b) => a[0] - b[0])
-  .map(([anilist, v]) => [anilist, v.mal, [...v.keys].join("|")]);
+  .map(([anilist, v]) => [anilist, v.mal, [...v.keys].join("|"), v.format, v.year]);
 
 await mkdir(path.dirname(OUT), { recursive: true });
 await writeFile(
   OUT,
   JSON.stringify({
-    format: "[anilistId, malId, 'compacttitle|compactsynonym|…']",
+    format: "[anilistId, malId, 'compacttitle|compactsynonym|…', formatCode T=TV/TV_SHORT N=ONA M=MOVIE O=OVA S=SPECIAL X=MUSIC U=unknown, year (0 = unknown)]",
     sources: [
       { name: "anime-offline-database", url: db.repository, lastUpdate: db.lastUpdate, license: db.license },
       ...(useAniList ? [{ name: "AniList API", url: "https://anilist.co", fetched: new Date().toISOString().slice(0, 10) }] : []),

@@ -20,6 +20,7 @@ import {
   resolveCandidates,
   resolveHashtag,
   resolveTitle,
+  strongTitleMatch,
 } from "@/lib/identify/resolve";
 import {
   MIN_CROP_FRAME_BYTES,
@@ -151,6 +152,30 @@ describe("resolve: hashtags", () => {
     expect(await resolveHashtag("ousamagame", new Set())).toBeNull();
     ani.pageFor = () => [KINGS_GAME];
     expect(await resolveHashtag("ousamagame", new Set([36027]))).toBeNull();
+  });
+});
+
+describe("strict title match for comments and captions", () => {
+  const YURI_JOB = media(130592, 51817, "Watashi no Yuri wa Oshigoto desu!", "Yuri Is My Job!");
+  const COLLAR = media(109821, 39905, "Collar×Malice: deep cover");
+  const EXILED = media(180000, 59741, "Tsuihou Sareta Tensei Juukishi", "The Exiled Heavy Knight Knows How to Game the System");
+
+  it("rejects a single shared word", () => {
+    expect(strongTitleMatch("a Nonsexual Yuri", YURI_JOB)).toBe(false);
+    expect(strongTitleMatch("cover", COLLAR)).toBe(false);
+  });
+
+  it("accepts a whole title inside the comment, or two distinctive words", () => {
+    expect(strongTitleMatch("Spare Me Great Lord Season 3", SPARE_ME)).toBe(true);
+    expect(strongTitleMatch("King's Game The Animation", KINGS_GAME)).toBe(true);
+    expect(strongTitleMatch("Exiled heavy knight is goated", EXILED)).toBe(true);
+  });
+
+  it("is applied to comment candidates but not to AI answers", async () => {
+    ani.pageFor = () => [YURI_JOB];
+    const comment = await resolveCandidates([{ text: "a Nonsexual Yuri", source: "comments", priority: 2 }], new Set());
+    expect(comment).toEqual([]);
+    expect((await resolveTitle("Yuri Is My Job", new Set()))?.idMal).toBe(51817);
   });
 });
 
