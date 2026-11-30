@@ -27,6 +27,9 @@
  *      pnpm eval -- --base http://localhost:3000 --limit 10
  *      pnpm eval -- --reserve 500      # keep more for the live app
  *
+ * Fixtures: expectedMalId (+ acceptMalIds) for anime posts; expectNoAnime: true for
+ * posts without anime (music videos) — any result counts as wrong.
+ *
  * Results are written to eval/results/<timestamp>.json so runs can be compared.
  */
 import { readFile, writeFile, mkdir } from "node:fs/promises";
@@ -55,7 +58,8 @@ const fixtures = JSON.parse(await readFile(path.join(ROOT, "eval", "fixtures.jso
     // recommendation videos and slideshows that show several anime).
     accept: [f.expectedMalId, ...(f.acceptMalIds ?? [])].filter((id) => Number.isInteger(id) && id > 0),
   }))
-  .filter((f) => f.url && f.accept.length > 0)
+  // expectNoAnime: a negative fixture (music video, real-life clip) — the right answer is "nothing".
+  .filter((f) => f.url && (f.accept.length > 0 || f.expectNoAnime === true))
   .filter((f) => !TAG || (f.tags ?? []).includes(TAG))
   .filter((f) => !EXCLUDE_TAG || !(f.tags ?? []).includes(EXCLUDE_TAG))
   .slice(0, LIMIT);
@@ -137,9 +141,11 @@ for (const [i, f] of fixtures.entries()) {
     gotMalIds: ids,
     topTitle: data?.results?.[0]?.title ?? null,
     topSimilarity: data?.results?.[0]?.similarity ?? null,
-    top1: rank === 0,
-    top3: rank >= 0 && rank < 3,
-    empty: ids.length === 0,
+    negative: f.expectNoAnime === true,
+    top1: f.expectNoAnime ? ids.length === 0 : rank === 0,
+    top3: f.expectNoAnime ? ids.length === 0 : rank >= 0 && rank < 3,
+    // "no result" only counts as a miss when an anime was expected
+    empty: ids.length === 0 && !f.expectNoAnime,
     status,
     error: data?.error ?? null,
     ms,
@@ -147,7 +153,7 @@ for (const [i, f] of fixtures.entries()) {
   rows.push(row);
   const mark = row.top1 ? "✅" : row.top3 ? "🟡" : row.empty ? "⚪" : "❌";
   console.log(
-    `${String(i + 1).padStart(3)}. ${mark} ${(ms / 1000).toFixed(1)}s  expected ${f.accept.join("|")}  got [${ids.join(", ")}]  ${row.topTitle ?? row.error ?? ""}`
+    `${String(i + 1).padStart(3)}. ${mark} ${(ms / 1000).toFixed(1)}s  expected ${f.expectNoAnime ? "no anime" : f.accept.join("|")}  got [${ids.join(", ")}]  ${row.topTitle ?? row.error ?? ""}`
   );
 
   // Stop before eating into the live app's reserve (the estimate can be wrong).

@@ -1,11 +1,12 @@
 [
   {
     "url": "https://www.tiktok.com/@melodyesa05/video/7691208572029472031",
-    "expectedMalId": 0,
+    "expectedMalId": 60303,
     "tags": [
-      "recommendation"
+      "recommendation",
+      "plain"
     ],
-    "note": "TODO owner: 267 s video, caption has only generic hashtags. Fill acceptMalIds with the anime shown."
+    "note": "Owner: 'Shinjiteita Nakama-tachi ni Dungeon Okuchi de Korosarekaketa ga… Level 9999…' (2025). 4.5 min, generic hashtags only."
   },
   {
     "url": "https://www.tiktok.com/@crunchyroll/video/7712572440391453965",
@@ -17,11 +18,15 @@
   },
   {
     "url": "https://www.tiktok.com/@lyn6ette/video/7712998894510050591",
-    "expectedMalId": 0,
+    "expectedMalId": 54714,
+    "acceptMalIds": [
+      57616,
+      62811
+    ],
     "tags": [
       "edited"
     ],
-    "note": "TODO owner: 17 s character edit, no title in caption."
+    "note": "Owner: The 100 Girlfriends Who Really, Really, Really, Really, Really Love You. Seasons 2/3 also count. No title in caption/hashtags."
   },
   {
     "url": "https://www.tiktok.com/@leopaulreacts0/video/7702441955980102925",
@@ -62,10 +67,12 @@
   {
     "url": "https://www.tiktok.com/@yakuzens/video/7696000761381276958",
     "expectedMalId": 0,
+    "expectNoAnime": true,
     "tags": [
-      "edited"
+      "negative",
+      "music-video"
     ],
-    "note": "TODO owner: '#demvamps' / Lavinia — new anime, not found on AniList by that name."
+    "note": "Owner: just a music video (#demvamps), no anime. Correct answer: no result."
   },
   {
     "url": "https://www.tiktok.com/@jxctr0/video/7695789853212003606",
@@ -87,9 +94,9 @@
     "url": "https://www.tiktok.com/@aricyo52/video/7693994556580220181",
     "expectedMalId": 0,
     "tags": [
-      "plain"
+      "music-video?"
     ],
-    "note": "TODO owner: '#demvamps' again — same anime as the yakuzens post."
+    "note": "TODO owner: probably the same #demvamps music video as the yakuzens post ('Are you going to watch this new anime?') — confirm, then set expectNoAnime: true."
   },
   {
     "url": "https://www.tiktok.com/@rykujou/video/7686962603129752852",
@@ -169,11 +176,12 @@
   },
   {
     "url": "https://www.tiktok.com/@rogu3___/video/7682403287294807318",
-    "expectedMalId": 0,
+    "expectedMalId": 50175,
     "tags": [
-      "edited"
+      "edited",
+      "amv"
     ],
-    "note": "TODO owner: 56 s AMV, no title in caption."
+    "note": "Owner: I'm Quitting Heroing (Yuusha, Yamemasu). AMV with generic hashtags."
   },
   {
     "url": "https://www.tiktok.com/@crunchyroll/photo/7685792671197105438",
