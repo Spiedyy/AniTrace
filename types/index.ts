@@ -69,6 +69,8 @@ export interface IdentifyResponse {
   success: boolean;
   results: AnimeResult[];
   error?: string;
+  /** Upstream reason for a failure (e.g. "TikWM code -1: …") — diagnostics, no user data. */
+  reason?: string;
   /** Base64 data URIs of every image sent to trace.moe — only in development */
   debugImages?: string[];
 }

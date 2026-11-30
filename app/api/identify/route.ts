@@ -225,13 +225,15 @@ async function runIdentify(
     } catch (err) {
       // TikWM's own reason (status / "msg") — no user content. Needed to tell
       // a private video from TikWM refusing this server (rate limit, IP block).
-      console.warn("[identify] TikWM failed:", err instanceof Error ? err.message : String(err));
+      const reason = (err instanceof Error ? err.message : String(err)).slice(0, 200);
+      console.warn("[identify] TikWM failed:", reason);
       return {
         status: 422,
         data: {
           success: false,
           results: [],
           error: "Could not download TikTok video. The video may be private or the URL is invalid.",
+          reason,
         },
       };
     }

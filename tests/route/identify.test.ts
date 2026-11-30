@@ -397,6 +397,17 @@ describe("slideshows (plan item 5)", () => {
   });
 });
 
+describe("TikWM failures", () => {
+  it("returns TikWM's reason with the 422, so a refused server can be told from a private video", async () => {
+    const { url, ip } = nextIds();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.mocked(fetchTikTokVideo).mockRejectedValue(new Error("TikWM code -1: Free Api Limit: 1 request/second."));
+    const res = await identify({ url }, ip);
+    expect(res.status).toBe(422);
+    expect(await res.json()).toMatchObject({ success: false, reason: "TikWM code -1: Free Api Limit: 1 request/second." });
+  });
+});
+
 describe("privacy (plan item 8)", () => {
   it("never writes captions or comment text to the server logs", async () => {
     const { url, ip } = nextIds();
