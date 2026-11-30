@@ -1,4 +1,5 @@
 import { VERBOSE_LOGS } from "@/lib/log";
+import { TIKWM_HEADERS } from "@/lib/tikwm";
 export interface TikComment {
   id: string;
   text: string;
@@ -38,7 +39,7 @@ export async function fetchComments(tiktokUrl: string, count = 50): Promise<TikC
   try {
     const response = await fetch("https://www.tikwm.com/api/comment/list", {
       method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      headers: TIKWM_HEADERS,
       body: new URLSearchParams({ url: tiktokUrl, count: String(count), cursor: "0" }),
     });
     if (!response.ok) return [];
@@ -68,7 +69,7 @@ export async function fetchCommentReplies(
   try {
     const response = await fetch("https://www.tikwm.com/api/comment/reply/list", {
       method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      headers: TIKWM_HEADERS,
       body: new URLSearchParams({
         url: tiktokUrl,
         comment_id: commentId,

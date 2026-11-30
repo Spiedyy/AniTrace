@@ -19,10 +19,25 @@ export interface TikWMData {
   title: string;
 }
 
+/**
+ * Headers for tikwm.com requests. Node's default fetch identifies as "node",
+ * which Cloudflare-fronted APIs often refuse (403). Look like the TikWM web page.
+ */
+export const TIKWM_HEADERS = {
+  "Content-Type": "application/x-www-form-urlencoded",
+  Accept: "application/json, text/javascript, */*; q=0.01",
+  "Accept-Language": "en-US,en;q=0.9",
+  "User-Agent":
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+  Origin: "https://www.tikwm.com",
+  Referer: "https://www.tikwm.com/",
+  "X-Requested-With": "XMLHttpRequest",
+};
+
 export async function fetchTikTokVideo(tiktokUrl: string): Promise<TikWMData> {
   const response = await fetch("https://www.tikwm.com/api/", {
     method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    headers: TIKWM_HEADERS,
     body: new URLSearchParams({ url: tiktokUrl, hd: "1" }),
   });
 
