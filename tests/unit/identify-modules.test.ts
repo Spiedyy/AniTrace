@@ -67,6 +67,15 @@ describe("candidates", () => {
     ]);
   });
 
+  it("keeps the title hashtag even when longer character-name tags exist", () => {
+    const list = buildTextCandidates({
+      hashtags: ["kaguyasama", "shiroganekei", "kei", "miyuki", "shiroganemiyuki"],
+      captionCandidates: [],
+      comments: [],
+    });
+    expect(list.map((c) => c.text)).toContain("kaguyasama");
+  });
+
   it("strips edit/amv suffixes from hashtags", () => {
     expect(normalizeHashtag("tensuraedit")).toBe("tensura");
     expect(normalizeHashtag("kaguyasamaamv")).toBe("kaguyasama");

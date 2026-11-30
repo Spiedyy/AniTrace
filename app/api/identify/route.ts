@@ -411,6 +411,8 @@ async function identifyVideo(ctx: IdentifyContext): Promise<RankedEntry[]> {
     const frameCount = frameAgreement(tagged, group.anilistId, minSingle);
     const corroborated = candidateIds.has(group.anilistId) || hashtagsName(ctx.hashtags, media);
     const confirmed = !coverOnly && (frameCount >= 2 || corroborated);
+    // Consensus-only groups (several sub-80% hits from one frame) are noise: don't show them.
+    if (!coverOnly && frameCount === 0) continue;
     console.log(
       `[identify] Visual: ${media.title.english ?? media.title.romaji} ${pct(best.similarity)} ` +
       `on ${frameCount} frame(s)${corroborated ? ", matches text" : ""} → ${confirmed ? "confirmed" : "single-frame"}`

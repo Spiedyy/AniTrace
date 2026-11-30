@@ -87,7 +87,7 @@ export function resetAniListState() {
   sentAt.length = 0;
 }
 
-async function anilistQuery<T>(query: string, variables: Record<string, unknown>): Promise<T | null> {
+async function anilistQuery<T>(query: string, variables: Record<string, unknown>, retry = true): Promise<T | null> {
   if (!(await acquireSlot())) return null;
   try {
     const response = await fetch(ANILIST_GRAPHQL_URL, {
@@ -97,7 +97,16 @@ async function anilistQuery<T>(query: string, variables: Record<string, unknown>
       signal: AbortSignal.timeout(ANILIST_TIMEOUT_MS),
     });
     if (!response.ok) {
-      if (response.status === 429) console.warn("[anilist] rate limited (429)");
+      if (response.status === 429) {
+        // The window may be shared (other processes, dev restarts): wait briefly and retry once.
+        const retryAfterS = Number(response.headers.get("retry-after")) || 2;
+        const willRetry = retry && retryAfterS <= 3;
+        console.warn(`[anilist] rate limited (429)${willRetry ? " — retrying" : ""}`);
+        if (willRetry) {
+          await new Promise((r) => setTimeout(r, retryAfterS * 1000));
+          return anilistQuery<T>(query, variables, false);
+        }
+      }
       return null;
     }
     const data = await response.json();

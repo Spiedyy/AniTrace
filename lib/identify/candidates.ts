@@ -22,10 +22,6 @@ export interface TextCandidate {
 const MIN_TAG_LENGTH = 5;
 const MAX_TAG_LENGTH = 50;
 
-/**
- * Kept small on purpose: every candidate costs 1–3 AniList calls and AniList
- * allows ~30 requests/minute per IP.
- */
 /** "#tensuraedit" → "tensura", "#kaguyasamaamv" → "kaguyasama". */
 export function normalizeHashtag(tag: string): string {
   const t = tag.toLowerCase();
@@ -33,8 +29,13 @@ export function normalizeHashtag(tag: string): string {
   return stripped.length >= MIN_TAG_LENGTH ? stripped : t;
 }
 
+/**
+ * All candidates are resolved in ONE batched AniList request, so these limits
+ * only bound the request size. Four hashtags because character-name tags
+ * (#shiroganemiyuki) are often longer than the title tag (#kaguyasama).
+ */
 export const CANDIDATE_LIMITS = {
-  hashtags: 2,
+  hashtags: 4,
   captions: 1,
   strongComments: 2,
   weakComments: 2,

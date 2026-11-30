@@ -35,13 +35,34 @@ describe("anilist client", () => {
     expect(second.map((p) => p?.[0].title.romaji)).toEqual(["spare", "beat"]);
   });
 
-  it("returns null for a term when AniList rate-limits (429), and does not cache the failure", async () => {
-    const fetchMock = vi.fn(async () => new Response("", { status: 429 }));
+  it("retries a 429 once, then returns null without caching the failure", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(async () => new Response("", { status: 429, headers: { "Retry-After": "1" } }));
     vi.stubGlobal("fetch", fetchMock);
     vi.spyOn(console, "warn").mockImplementation(() => {});
-    expect(await searchMediaBatch([{ search: "x", perPage: 5 }])).toEqual([null]);
-    await searchMediaBatch([{ search: "x", perPage: 5 }]);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const first = searchMediaBatch([{ search: "x", perPage: 5 }]);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(await first).toEqual([null]);
+    expect(fetchMock).toHaveBeenCalledTimes(2); // original + one retry
+
+    const second = searchMediaBatch([{ search: "x", perPage: 5 }]);
+    await vi.advanceTimersByTimeAsync(1_500);
+    await second;
+    expect(fetchMock).toHaveBeenCalledTimes(4); // not cached
+    vi.useRealTimers();
+  });
+
+  it("recovers when the retry succeeds", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response("", { status: 429, headers: { "Retry-After": "1" } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ data: { t0: { media: [media(3, "ok")] } } }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const p = searchMediaBatch([{ search: "y", perPage: 5 }]);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect((await p)[0]?.[0].title.romaji).toBe("ok");
+    vi.useRealTimers();
   });
 
   it("looks up several trace.moe AniList ids in one request", async () => {
