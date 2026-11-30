@@ -136,6 +136,17 @@ test("works with the keyboard alone", async ({ page }) => {
   await expect(page.locator(`#${await second.getAttribute("aria-controls")}`)).toBeVisible();
 });
 
+/** Wait until the result cards' fade-in has finished (axe measures contrast mid-fade otherwise). */
+const cardsSettled = (page: Page) =>
+  page.waitForFunction(() =>
+    [...document.querySelectorAll("h3 button[aria-controls]")].every((b) => {
+      for (let e: Element | null = b; e; e = e.parentElement) {
+        if (parseFloat(getComputedStyle(e).opacity) < 1) return false;
+      }
+      return true;
+    })
+  );
+
 test.describe("accessibility (axe)", () => {
   const seriousViolations = async (page: Page) =>
     (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()).violations
@@ -152,6 +163,7 @@ test.describe("accessibility (axe)", () => {
     await mockIdentify(page, [{ data: { success: true, results: [KINGS_GAME, AKAME] } }]);
     await page.goto(`/?url=${encodeURIComponent(TIKTOK)}`);
     await expect(page.getByRole("button", { name: /^King's Game/ })).toBeVisible();
+    await cardsSettled(page);
     expect(await seriousViolations(page)).toEqual([]);
   });
 

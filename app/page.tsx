@@ -59,7 +59,9 @@ export default function Home() {
   /** "Log in to save": the anime to save once the MAL login finishes. */
   const pendingSaveRef = useRef<PendingSave | null>(null);
   /** Set when MAL sent us back here (redirect login) — a pending save may be waiting. */
-  const [returnedFromLogin, setReturnedFromLogin] = useState(false);
+  const returnedFromLoginRef = useRef(false);
+  /** Latest runSearch, so it can retry itself after a backgrounded tab returns. */
+  const runSearchRef = useRef<(url: string, excludeIds?: number[]) => Promise<void>>(async () => {});
 
   const showToast = useCallback((message: string, action?: ToastAction) => {
     // Reset the timer: an older toast's timeout must not hide this one early.
@@ -79,10 +81,13 @@ export default function Home() {
       .then((data) => setIsLoggedIn(data.loggedIn))
       .catch(() => {});
 
+    // One-time read of MAL's redirect result after hydration; reading it during
+    // render would differ between server and client (hydration mismatch).
     const params = new URLSearchParams(window.location.search);
     if (params.get("login") === "success") {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- see above
       setIsLoggedIn(true);
-      setReturnedFromLogin(true);
+      returnedFromLoginRef.current = true;
       showToast("Connected to MyAnimeList!");
       window.history.replaceState({}, "", "/");
     } else if (params.get("error")) {
@@ -193,7 +198,7 @@ export default function Home() {
         isLikelyBackgroundFetchFailure(error)
       ) {
         if (document.visibilityState === "visible") {
-          void runSearch(searchUrl, excludeIds);
+          void runSearchRef.current(searchUrl, excludeIds);
           return;
         }
 
@@ -208,6 +213,10 @@ export default function Home() {
       visibilityTracker.cleanup();
     }
   }, [showToast]);
+
+  useEffect(() => {
+    runSearchRef.current = runSearch;
+  }, [runSearch]);
 
   // Resume identify requests interrupted by backgrounding the tab.
   useEffect(() => {
@@ -364,12 +373,20 @@ export default function Home() {
   );
 
   // Redirect login (popup blocked): finish the save the user asked for before leaving.
+  // Runs after the mount effect above (effects run in declaration order).
+  // Saves only once the server confirms the MAL login actually worked.
   useEffect(() => {
-    if (!returnedFromLogin) return;
-    setReturnedFromLogin(false);
+    if (!returnedFromLoginRef.current) return;
+    returnedFromLoginRef.current = false;
     const pending = takePendingSave();
-    if (pending) void handleAddToList(pending.malId, pending.title);
-  }, [returnedFromLogin, handleAddToList]);
+    if (!pending) return;
+    fetch("/api/me")
+      .then((r) => r.json())
+      .then((me: { loggedIn?: boolean }) => {
+        if (me.loggedIn) void handleAddToList(pending.malId, pending.title);
+      })
+      .catch(() => {});
+  }, [handleAddToList]);
 
   return (
     <div

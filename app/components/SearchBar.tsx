@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import { TIKTOK_URL_REGEX } from "@/lib/tiktok-url";
 
@@ -11,6 +11,8 @@ interface SearchBarProps {
   onSearch: (override?: string) => void;
   isSearching: boolean;
 }
+
+const noSubscribe = () => () => {};
 
 /** Visually hidden but read by screen readers. */
 const srOnly: React.CSSProperties = {
@@ -27,15 +29,16 @@ const srOnly: React.CSSProperties = {
 
 export default function SearchBar({ url, onChange, onSearch, isSearching }: SearchBarProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const [canPaste, setCanPaste] = useState(false);
+  // Clipboard reading exists only in secure contexts on modern browsers.
+  // useSyncExternalStore: false on the server and during hydration, the real value after.
+  const canPaste = useSyncExternalStore(
+    noSubscribe,
+    () => !!navigator.clipboard?.readText,
+    () => false
+  );
   const isEmpty = !url.trim();
   const isInvalid = !isEmpty && !TIKTOK_URL_REGEX.test(url.trim());
   const isDisabled = isSearching || isEmpty;
-
-  // Clipboard reading exists only in secure contexts on modern browsers.
-  useEffect(() => {
-    setCanPaste(typeof navigator !== "undefined" && !!navigator.clipboard?.readText);
-  }, []);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {

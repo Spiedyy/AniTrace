@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
   COOKIE_PKCE, COOKIE_POPUP,
-  exchangeCode, setTokenCookies, clearAuthCookies, popupClosePage,
+  exchangeCode, setTokenCookies, popupClosePage,
 } from "@/lib/mal-auth";
 
 export async function GET(request: NextRequest) {

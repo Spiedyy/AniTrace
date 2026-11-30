@@ -1,6 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useSyncExternalStore } from "react";
+
+const noSubscribe = () => () => {};
 
 /** iPhone/iPad Safari (iPadOS reports itself as a Mac with touch). */
 export function isIOS(ua: string, maxTouchPoints: number): boolean {
@@ -14,14 +16,13 @@ export function isIOS(ua: string, maxTouchPoints: number): boolean {
  * (that user already has it set up). Restored from commit a39b6cd^.
  */
 export default function ShareFromTikTokTip({ openedFromShare }: { openedFromShare: boolean }) {
-  const [origin, setOrigin] = useState<string | null>(null);
-  const [show, setShow] = useState(false);
-
-  // Decided after mount: server and first client render must match (no hydration mismatch).
-  useEffect(() => {
-    setOrigin(window.location.origin);
-    setShow(isIOS(navigator.userAgent, navigator.maxTouchPoints ?? 0));
-  }, []);
+  // Server and hydration render: null/false (no mismatch); real values afterwards.
+  const origin = useSyncExternalStore(noSubscribe, () => window.location.origin, () => null);
+  const show = useSyncExternalStore(
+    noSubscribe,
+    () => isIOS(navigator.userAgent, navigator.maxTouchPoints ?? 0),
+    () => false
+  );
 
   if (!show || openedFromShare || !origin) return null;
   const shareUrl = `${origin}/?url=`;

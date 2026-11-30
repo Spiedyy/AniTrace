@@ -116,7 +116,11 @@ async function spawnFfmpeg(
     child.stderr?.on("data", (chunk: Buffer) => stderrChunks.push(chunk.toString()));
 
     let done = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    // finish() only runs from events/timers, i.e. after this line.
+    const timer = setTimeout(() => {
+      child.kill();
+      finish(false);
+    }, timeoutMs);
     function finish(ok: boolean) {
       if (!done) {
         done = true;
@@ -131,10 +135,6 @@ async function spawnFfmpeg(
       console.warn("[frame-extractor] spawn error:", err.message);
       finish(false);
     });
-    timer = setTimeout(() => {
-      child.kill();
-      finish(false);
-    }, timeoutMs);
   });
 }
 
