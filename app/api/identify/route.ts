@@ -56,8 +56,14 @@ import { userText } from "@/lib/log";
 
 export const maxDuration = 60;
 
-/** Soft deadline: short on Vercel; longer on always-on hosts (e.g. Render). */
-const IDENTIFY_DEADLINE_MS = process.env.VERCEL ? 55_000 : 120_000;
+const IS_CONSTRAINED_HOST = !!(process.env.RENDER || process.env.ANITRACE_CONSTRAINED);
+/**
+ * Soft deadline for one search. Render: 60 s — measured 2026-11-30, a slow
+ * TikTok CDN made one post spend 116 s on frames under the old 120 s limit.
+ */
+const IDENTIFY_DEADLINE_MS = process.env.VERCEL ? 55_000 : IS_CONSTRAINED_HOST ? 60_000 : 120_000;
+/** Frame extraction gets at most this long; then the cover image stands in. */
+const FRAME_BUDGET_MS = IS_CONSTRAINED_HOST ? 35_000 : 102_000;
 /**
  * trace.moe searches per request (verification + open search). The paid key has
  * a 1,000/24 h quota shared by the live app and the eval — keep this low.
@@ -410,8 +416,14 @@ async function identifyVideo(ctx: IdentifyContext): Promise<RankedEntry[]> {
 
   // Frames download while the text candidates resolve.
   ctx.stage("frames");
-  const frameDeadlineAt = ctx.startedAt + IDENTIFY_DEADLINE_MS - 18_000;
-  const framesPromise = extractFrames(sources[0], video.duration, sources.slice(1), frameDeadlineAt, ctx.signal)
+  const frameDeadlineAt = ctx.startedAt + Math.min(FRAME_BUDGET_MS, IDENTIFY_DEADLINE_MS - 18_000);
+  // The budget also cancels a download/ffmpeg run in progress (keeps frames so far),
+  // so a slow TikTok CDN can't overrun it by a whole download timeout.
+  const frameSignal = AbortSignal.any([
+    ...(ctx.signal ? [ctx.signal] : []),
+    AbortSignal.timeout(Math.max(1_000, frameDeadlineAt - Date.now())),
+  ]);
+  const framesPromise = extractFrames(sources[0], video.duration, sources.slice(1), frameDeadlineAt, frameSignal)
     .catch((err) => { console.warn("[identify] Frame extraction error:", err); return [] as ExtractedFrame[]; });
   const [frames, resolved] = await Promise.all([framesPromise, resolveAllCandidates(ctx)]);
   console.log("[identify] Extracted frame variants:", frames.length);
