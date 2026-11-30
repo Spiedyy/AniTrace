@@ -9,15 +9,23 @@
  * This hits the REAL upstream APIs: it costs trace.moe searches and possibly
  * Claude credit (~1 cent per AI call). Run it on purpose, not in CI.
  *
- *   1. Relax the rate limits locally by adding to .env.local (works on Windows too):
+ * trace.moe: the key allows 1,000 searches per rolling 24 h and the LIVE app
+ * shares it. The eval checks /me first (free), refuses to start when the run
+ * could leave less than --reserve (default 300), stops early if the reserve is
+ * reached mid-run, and reports what it spent.
+ *
+ *   1. Add to .env.local (works on Windows too):
  *        IDENTIFY_PER_IP_PER_HOUR=1000
  *        IDENTIFY_GLOBAL_PER_HOUR=1000
+ *        ANITRACE_CONSTRAINED=1     # same frame sampling + search cap (12/post) as Render
  *      then start `pnpm dev`. Restart it before every eval run — the result
  *      cache lives in memory and would make repeat runs look instant.
- *   2. pnpm eval                       # all fixtures
+ *   2. pnpm eval -- --dry-run         # show quota + worst-case cost, send nothing
+ *      pnpm eval                       # all fixtures
  *      pnpm eval -- --tag edited       # only one tag
  *      pnpm eval -- --exclude-tag slideshow   # skip slideshows (each slide may cost a Claude call)
  *      pnpm eval -- --base http://localhost:3000 --limit 10
+ *      pnpm eval -- --reserve 500      # keep more for the live app
  *
  * Results are written to eval/results/<timestamp>.json so runs can be compared.
  */
@@ -26,6 +34,7 @@ import http from "node:http";
 import https from "node:https";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { DEFAULT_RESERVE, checkBudget, estimateSearches, fetchQuota, readEnvValue } from "./quota-guard.mjs";
 
 const args = process.argv.slice(2);
 const arg = (name, fallback) => {
@@ -86,6 +95,25 @@ function postJson(url, body, timeoutMs = 15 * 60_000) {
   });
 }
 
+// ── trace.moe quota guard ───────────────────────────────────────────────────
+const RESERVE = Number(arg("reserve", String(DEFAULT_RESERVE)));
+const DRY_RUN = args.includes("--dry-run");
+const traceKey = await readEnvValue(ROOT, "TRACE_MOE_API_KEY");
+const quotaBefore = await fetchQuota(traceKey);
+const estimate = estimateSearches(fixtures);
+if (!quotaBefore) {
+  console.error("Could not read trace.moe /me (no key or API down) — refusing to run blind.");
+  process.exit(1);
+}
+const budget = checkBudget(quotaBefore, estimate, RESERVE);
+console.log(budget.message);
+if (quotaBefore.concurrency != null) console.log(`trace.moe concurrency for this key: ${quotaBefore.concurrency}`);
+if (!budget.ok) process.exit(1);
+if (DRY_RUN) {
+  console.log(`Dry run: ${fixtures.length} fixture(s) would be sent to ${BASE}. Nothing sent.`);
+  process.exit(0);
+}
+
 console.log(`Evaluating ${fixtures.length} fixture(s) against ${BASE}\n`);
 
 const rows = [];
@@ -121,7 +149,25 @@ for (const [i, f] of fixtures.entries()) {
   console.log(
     `${String(i + 1).padStart(3)}. ${mark} ${(ms / 1000).toFixed(1)}s  expected ${f.accept.join("|")}  got [${ids.join(", ")}]  ${row.topTitle ?? row.error ?? ""}`
   );
+
+  // Stop before eating into the live app's reserve (the estimate can be wrong).
+  const now = await fetchQuota(traceKey);
+  if (now && now.quota - now.quotaUsed < RESERVE && i < fixtures.length - 1) {
+    console.warn(
+      `\nStopping early: only ${now.quota - now.quotaUsed} trace.moe searches left (reserve ${RESERVE}). ` +
+      `${fixtures.length - i - 1} fixture(s) not run.`
+    );
+    break;
+  }
 }
+
+const quotaAfter = await fetchQuota(traceKey);
+// Approximate: old usage can leave the rolling 24 h window during the run.
+const spent = quotaAfter ? Math.max(0, quotaAfter.quotaUsed - quotaBefore.quotaUsed) : null;
+console.log(
+  `\ntrace.moe: spent ≈ ${spent ?? "?"} search(es) this run; ` +
+  `${quotaAfter ? quotaAfter.quota - quotaAfter.quotaUsed : "?"} left of ${quotaBefore.quota}.`
+);
 
 function summarize(list) {
   const n = list.length || 1;
@@ -154,5 +200,25 @@ if (Object.keys(byTag).length) {
 const outDir = path.join(ROOT, "eval", "results");
 await mkdir(outDir, { recursive: true });
 const outFile = path.join(outDir, `${new Date().toISOString().replace(/[:.]/g, "-")}.json`);
-await writeFile(outFile, JSON.stringify({ base: BASE, tag: TAG, summary, rows }, null, 2));
+await writeFile(
+  outFile,
+  JSON.stringify(
+    {
+      base: BASE,
+      tag: TAG,
+      excludeTag: EXCLUDE_TAG,
+      traceMoe: {
+        before: quotaBefore,
+        after: quotaAfter,
+        spent,
+        // a run with quota trouble is not comparable to others
+        quotaErrors: rows.filter((r) => /quota/i.test(String(r.error))).length,
+      },
+      summary,
+      rows,
+    },
+    null,
+    2
+  )
+);
 console.log(`\nSaved ${path.relative(ROOT, outFile)}`);

@@ -9,8 +9,12 @@ import crypto from "crypto";
 import { isValidSearchImage, TRACE_MOE_MAX_BYTES } from "@/lib/image-bytes";
 import { isSafeRemoteUrl } from "@/lib/safe-url";
 
-/** Low-memory / time-boxed hosts (Vercel functions, Render free). */
-const IS_CONSTRAINED = !!(process.env.VERCEL || process.env.RENDER);
+/**
+ * Low-memory / time-boxed hosts (Vercel functions, Render free). Set
+ * ANITRACE_CONSTRAINED=1 locally to get the same frame sampling as Render —
+ * the eval should measure what users get, and it spends far less trace.moe quota.
+ */
+const IS_CONSTRAINED = !!(process.env.VERCEL || process.env.RENDER || process.env.ANITRACE_CONSTRAINED);
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const ffmpegBin: string = require("ffmpeg-static");
