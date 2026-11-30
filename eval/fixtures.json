@@ -93,10 +93,12 @@
   {
     "url": "https://www.tiktok.com/@aricyo52/video/7693994556580220181",
     "expectedMalId": 0,
+    "expectNoAnime": true,
     "tags": [
-      "music-video?"
+      "negative",
+      "music-video"
     ],
-    "note": "TODO owner: probably the same #demvamps music video as the yakuzens post ('Are you going to watch this new anime?') — confirm, then set expectNoAnime: true."
+    "note": "Owner: the same #demvamps music video as the yakuzens post, no anime. Correct answer: no result."
   },
   {
     "url": "https://www.tiktok.com/@rykujou/video/7686962603129752852",
