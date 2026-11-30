@@ -11,8 +11,8 @@ import path from "node:path";
 
 /** trace.moe searches a post may spend (route caps: 12 on Render-like settings). */
 export const DEFAULT_SEARCHES_PER_VIDEO = 12;
-/** Slideshows search every slide (up to ~25). */
-export const DEFAULT_SEARCHES_PER_SLIDESHOW = 25;
+/** Slideshows search one slide per search, capped like videos (MAX_TRACE_MOE_SEARCHES). */
+export const DEFAULT_SEARCHES_PER_SLIDESHOW = 12;
 /** Always leave this much for the live app. */
 export const DEFAULT_RESERVE = 300;
 

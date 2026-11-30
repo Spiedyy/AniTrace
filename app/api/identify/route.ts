@@ -41,6 +41,7 @@ import {
 } from "@/lib/identify/resolve";
 import {
   VERIFY_FRAMES_PER_CANDIDATE,
+  VERIFY_MIN_SIMILARITY,
   VERIFY_RULES,
   isNearBlank,
   pickVerifyFrames,
@@ -541,16 +542,35 @@ async function fetchImage(url: string, label: string) {
   }
 }
 
+/** Claude reads at most this many slides per post (~1 cent each). */
+const MAX_AI_SLIDES = Number(process.env.IDENTIFY_MAX_AI_SLIDES) || 4;
+/** A slide whose own trace.moe hit is at least this good needs no Claude read. */
+const SLIDE_VISUAL_HIT = VERIFY_MIN_SIMILARITY;
+
 /**
- * Photo slideshows: each slide may show a different anime. Slide text (read by
- * the AI), caption, hashtags and comments suggest titles; trace.moe on each
- * slide adds measured visual matches. A suggestion that trace.moe also found on
- * a slide counts as confirmed with that slide's similarity.
+ * Photo slideshows: each slide may show a different anime.
+ *  1. trace.moe searches each slide (at most MAX_TRACE_MOE_SEARCHES per post).
+ *  2. Claude reads the printed title only on slides trace.moe could not match,
+ *     at most MAX_AI_SLIDES per post. Slide 1 is often a cover ("Best Romance
+ *     Anime 2015–2026"), so it gets a read only if budget is left at the end.
+ *  3. Caption, hashtags and comments suggest titles as for videos.
+ * A suggestion that trace.moe also found on a slide counts as confirmed.
  */
 async function identifySlideshow(ctx: IdentifyContext): Promise<RankedEntry[]> {
   const { video, hasTime } = ctx;
   const tagged: TaggedResult[] = [];
   const slideCandidates: TextCandidate[] = [];
+  let searchesLeft = MAX_TRACE_MOE_SEARCHES;
+  let quotaDepleted = false;
+  let aiReads = 0;
+  let deferredCover: { label: string; dataUrl: string } | null = null;
+
+  const readSlideText = async (label: string, dataUrl: string) => {
+    aiReads++;
+    const names = await readAnimeNamesFromSlide(dataUrl);
+    if (names.length > 0) console.log(`[identify] (${label}) AI read text: ${names.join(", ")}`);
+    for (const name of names) slideCandidates.push({ text: name, source: "slide", priority: 0 });
+  };
 
   for (let i = 0; i < video.images!.length; i++) {
     if (!hasTime(5_000)) break;
@@ -559,17 +579,35 @@ async function identifySlideshow(ctx: IdentifyContext): Promise<RankedEntry[]> {
     if (!image) continue;
     if (IS_DEV) ctx.debugImages.push(image.dataUrl);
 
-    const names = await readAnimeNamesFromSlide(image.dataUrl);
-    if (names.length > 0) console.log(`[identify] (${label}) AI read text: ${names.join(", ")}`);
-    for (const name of names) slideCandidates.push({ text: name, source: "slide", priority: 0 });
+    let best = 0;
+    if (searchesLeft > 0 && !quotaDepleted) {
+      searchesLeft--;
+      try {
+        const res = await searchByBuffer(image.bytes, image.mimeType);
+        for (const r of res.result ?? []) {
+          tagged.push({ result: r, frame: i });
+          best = Math.max(best, r.similarity);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes(": 402")) quotaDepleted = true;
+        console.warn(`[identify] (${label}) trace.moe failed:`, msg);
+      }
+    }
 
-    try {
-      const res = await searchByBuffer(image.bytes, image.mimeType);
-      for (const r of res.result ?? []) tagged.push({ result: r, frame: i });
-    } catch (err) {
-      console.warn(`[identify] (${label}) trace.moe failed:`, err instanceof Error ? err.message : err);
+    if (best >= SLIDE_VISUAL_HIT) continue; // trace.moe already knows this slide
+    if (i === 0 && video.images!.length > 1) {
+      deferredCover = { label, dataUrl: image.dataUrl }; // likely a title card
+    } else if (aiReads < MAX_AI_SLIDES && hasTime(5_000)) {
+      await readSlideText(label, image.dataUrl);
     }
   }
+  if (deferredCover && aiReads < MAX_AI_SLIDES && hasTime(5_000)) {
+    await readSlideText(deferredCover.label, deferredCover.dataUrl);
+  }
+  console.log(
+    `[identify] Slideshow: ${video.images!.length} slides, ${MAX_TRACE_MOE_SEARCHES - searchesLeft} trace.moe search(es), ${aiReads} AI read(s)`
+  );
 
   const [slideResolved, otherResolved] = await Promise.all([
     resolveCandidates(slideCandidates, ctx.excluded),

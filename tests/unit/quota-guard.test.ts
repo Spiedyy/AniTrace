@@ -10,7 +10,7 @@ describe("eval trace.moe quota guard", () => {
   ];
 
   it("estimates worst-case searches, counting slideshows per slide", () => {
-    expect(estimateSearches(fixtures)).toBe(12 + 12 + 25);
+    expect(estimateSearches(fixtures)).toBe(12 + 12 + 12);
     expect(estimateSearches(fixtures, { perVideo: 36, perSlideshow: 10 })).toBe(82);
   });
 

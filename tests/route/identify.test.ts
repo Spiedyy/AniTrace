@@ -316,6 +316,53 @@ describe("visual identification", () => {
   });
 });
 
+describe("slideshows (plan item 5)", () => {
+  const slides = (n: number) => Array.from({ length: n }, (_, i) => `https://p16.tiktokcdn.com/slide${i + 1}.jpg`);
+
+  /** Each slide gets distinct bytes (its URL appended) so tests can tell which slide was read. */
+  const stubSlides = () =>
+    vi.stubGlobal("fetch", vi.fn(async (u: string) =>
+      new Response(Buffer.concat([JPEG, Buffer.from(u)]), { status: 200, headers: { "content-type": "image/jpeg" } })
+    ));
+  const slideOf = (dataUrl: string) =>
+    Buffer.from(dataUrl.split(",")[1], "base64").toString("latin1").match(/slide(\d+)\.jpg/)?.[1];
+
+  it("reads at most 4 slides with Claude, skipping the cover when the budget is used up", async () => {
+    const { url, ip } = nextIds();
+    vi.mocked(fetchTikTokVideo).mockResolvedValue(video({ images: slides(10), duration: 0 }));
+    stubSlides();
+
+    await identify({ url }, ip);
+
+    expect(searchByBuffer).toHaveBeenCalledTimes(10); // every slide searched once
+    const read = vi.mocked(readAnimeNamesFromSlide).mock.calls.map((c) => slideOf(c[0]));
+    expect(read).toEqual(["2", "3", "4", "5"]);
+  });
+
+  it("skips Claude for slides trace.moe already matched", async () => {
+    const { url, ip } = nextIds();
+    vi.mocked(fetchTikTokVideo).mockResolvedValue(video({ images: slides(3), duration: 0 }));
+    vi.mocked(searchByBuffer).mockResolvedValue(tm(hit(20613, 0.93)));
+    ani.byId = AKAME_MEDIA;
+
+    const data = await (await identify({ url }, ip)).json();
+
+    expect(readAnimeNamesFromSlide).not.toHaveBeenCalled();
+    expect(data.results[0]).toMatchObject({ malId: 22199, similarity: 0.93, matchSource: "visual" });
+  });
+
+  it("reads the cover slide last, when budget is left", async () => {
+    const { url, ip } = nextIds();
+    vi.mocked(fetchTikTokVideo).mockResolvedValue(video({ images: slides(3), duration: 0 }));
+    stubSlides();
+
+    await identify({ url }, ip);
+
+    const read = vi.mocked(readAnimeNamesFromSlide).mock.calls.map((c) => slideOf(c[0]));
+    expect(read).toEqual(["2", "3", "1"]);
+  });
+});
+
 describe("client disconnect", () => {
   it("stops spending trace.moe quota and Claude credit once the request is aborted", async () => {
     const { url, ip } = nextIds();
