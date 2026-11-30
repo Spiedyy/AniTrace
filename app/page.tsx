@@ -626,6 +626,22 @@ export default function Home() {
         </div>
       )}
 
+      <footer
+        style={{
+          marginTop: "48px",
+          textAlign: "center",
+          fontSize: "11px",
+          color: "var(--color-text-tertiary)",
+        }}
+      >
+        Anime data: <a href="https://anilist.co" style={{ color: "inherit" }}>AniList</a>,{" "}
+        <a href="https://trace.moe" style={{ color: "inherit" }}>trace.moe</a> and{" "}
+        <a href="https://github.com/manami-project/anime-offline-database" style={{ color: "inherit" }}>
+          anime-offline-database
+        </a>{" "}
+        (<a href="https://opendatacommons.org/licenses/odbl/1-0/" style={{ color: "inherit" }}>ODbL</a>).
+      </footer>
+
       <Toast message={toast} />
     </div>
   );

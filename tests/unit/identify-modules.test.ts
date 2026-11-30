@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { setTitleIndexForTests } from "@/lib/title-index";
 
 /** AniList mock: `pageFor(term, perPage)` answers each batched search. */
 const ani = vi.hoisted(() => ({
@@ -43,6 +44,8 @@ const KAGUYA_2 = media(112641, 40591, "Kaguya-sama wa Kokurasetai?", "Kaguya-sam
 const RIMURU_SPINOFF = media(166381, 55720, "Genjitsu no Rimuru: SUNSHINE in the SLIME");
 
 beforeEach(() => {
+  // These tests cover the AniList path; title-index.test.ts and the "title index" route test cover the index.
+  setTitleIndexForTests("unavailable");
   ani.pageFor = () => [];
   vi.mocked(searchMediaBatch).mockClear();
 });

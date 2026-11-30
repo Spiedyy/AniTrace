@@ -4,8 +4,9 @@
  * result card shows — so the identify flow no longer depends on Jikan.
  */
 import type { AnimeResult, MatchSource, SuggestionSource } from "@/types";
-import { searchMediaBatch, type AniListMedia, type SearchTerm } from "@/lib/anilist";
+import { getMediaByIds, searchMediaBatch, type AniListMedia, type SearchTerm } from "@/lib/anilist";
 import { titleOverlap } from "@/lib/matching";
+import { lookupCompactTitle } from "@/lib/title-index";
 import type { TextCandidate } from "@/lib/identify/candidates";
 
 export interface ResolvedMedia extends AniListMedia {
@@ -94,13 +95,41 @@ function titleMatch(text: string, page: AniListMedia[] | null, excluded: Set<num
 export const MAX_PREFIX_HASHTAGS = 2;
 
 /**
+ * Step 1: the local title index (no AniList searches). Hashtags take the best
+ * compact-title match; captions/comments only an exact title. One AniList
+ * request (a single Page query by id, 1 point) then fetches the card data.
+ * Fills `found`; returns false when the index is unavailable.
+ */
+async function resolveFromIndex(
+  candidates: TextCandidate[],
+  excluded: Set<number>,
+  found: Map<TextCandidate, ResolvedMedia>
+): Promise<boolean> {
+  const wanted = new Map<TextCandidate, number>();
+  for (const c of candidates) {
+    const hits = lookupCompactTitle(compactTitle(c.hashtag ?? c.text), excluded);
+    if (hits === null) return false; // index unavailable → caller uses AniList search
+    const best = c.hashtag ? hits[0] : hits.find((h) => h.score === 3);
+    if (best) wanted.set(c, best.anilistId);
+  }
+  if (wanted.size === 0) return true;
+  const media = await getMediaByIds([...new Set(wanted.values())]);
+  for (const [c, id] of wanted) {
+    const m = media.get(id);
+    if (isUsable(m) && !excluded.has(m.idMal)) found.set(c, m);
+  }
+  return true;
+}
+
+/**
  * Resolve candidates with as few AniList searches as possible (AniList allows
  * ~30 searches/minute per IP, even when batched):
- *   round 0 — every raw hashtag and every title, in one batched request;
- *   rounds 1–3 — for up to two hashtags that are still unmatched, one
- *   first-word guess each ("ousamagame" → "ousama", then "ousam", "ousa").
- * Hashtags are written without spaces, which AniList search can't match, so a
- * page result counts only when its compact title matches the tag.
+ *   index  — every hashtag and exact title via the local title index;
+ *            hashtags the index doesn't know are usually character names, so
+ *            they are not searched on AniList while the index is available;
+ *   round 0 — remaining titles (and, without an index, raw hashtags) in one batch;
+ *   rounds 1–3 — only without an index: first-word guesses for up to two
+ *   unmatched hashtags ("ousamagame" → "ousama", then "ousam", "ousa").
  * Keeps priority order and drops duplicate anime.
  */
 export async function resolveCandidates(
@@ -112,17 +141,22 @@ export async function resolveCandidates(
   const search = (terms: SearchTerm[]) =>
     searchMediaBatch(terms).catch(() => terms.map((): AniListMedia[] | null => null));
 
-  const pages = await search(
-    candidates.map((c) => (c.hashtag ? { search: c.hashtag, perPage: 10 } : { search: c.text, perPage: 1 }))
-  );
-  candidates.forEach((c, i) => {
+  const indexed = await resolveFromIndex(candidates, excluded, found);
+
+  const rest = candidates.filter((c) => !found.has(c) && !(indexed && c.hashtag));
+  const pages = rest.length > 0
+    ? await search(rest.map((c) => (c.hashtag ? { search: c.hashtag, perPage: 10 } : { search: c.text, perPage: 1 })))
+    : [];
+  rest.forEach((c, i) => {
     const media = c.hashtag
       ? bestHashtagMatch(c.hashtag, pages[i] ?? [], excluded)
       : titleMatch(c.text, pages[i], excluded);
     if (media) found.set(c, media);
   });
 
-  const guessable = candidates.filter((c) => c.hashtag && !found.has(c)).slice(0, MAX_PREFIX_HASHTAGS);
+  const guessable = indexed
+    ? []
+    : candidates.filter((c) => c.hashtag && !found.has(c)).slice(0, MAX_PREFIX_HASHTAGS);
   for (let round = 0; round < 3; round++) {
     const pending = guessable
       .filter((c) => !found.has(c))

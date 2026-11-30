@@ -4,6 +4,7 @@
  * rate limiter (module singletons) don't leak between tests.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { setTitleIndexForTests } from "@/lib/title-index";
 import { NextRequest } from "next/server";
 
 vi.mock("@/lib/tikwm", () => ({ fetchTikTokVideo: vi.fn() }));
@@ -126,6 +127,8 @@ const openSearchCount = () =>
   vi.mocked(searchByBuffer).mock.calls.filter((c) => !c[2]?.anilistId).length;
 
 beforeEach(() => {
+  // These tests cover the AniList path; title-index.test.ts and the "title index" route test cover the index.
+  setTitleIndexForTests("unavailable");
   vi.mocked(fetchTikTokVideo).mockReset();
   vi.mocked(searchByBuffer).mockReset().mockResolvedValue({ frameCount: 0, error: "", result: [] });
   ani.title = null;
