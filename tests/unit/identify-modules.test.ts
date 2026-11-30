@@ -1,11 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+/** AniList mock: `pageFor(term, perPage)` answers each batched search. */
+const ani = vi.hoisted(() => ({
+  pageFor: (() => []) as (search: string, perPage: number) => unknown[],
+}));
 vi.mock("@/lib/anilist", () => ({
-  searchMediaByTitle: vi.fn(async () => null),
-  searchMediaPage: vi.fn(async () => []),
+  searchMediaBatch: vi.fn(async (terms: { search: string; perPage: number }[]) =>
+    terms.map((t) => ani.pageFor(t.search, t.perPage))
+  ),
 }));
 
-import { searchMediaByTitle, searchMediaPage } from "@/lib/anilist";
+import { searchMediaBatch } from "@/lib/anilist";
 import { buildTextCandidates, normalizeHashtag } from "@/lib/identify/candidates";
 import {
   hashtagMatchScore,
@@ -15,7 +20,14 @@ import {
   resolveHashtag,
   resolveTitle,
 } from "@/lib/identify/resolve";
-import { MIN_FULL_FRAME_BYTES, pickVerifyFrames, verifyCandidate } from "@/lib/identify/verify";
+import {
+  MIN_CROP_FRAME_BYTES,
+  MIN_FULL_FRAME_BYTES,
+  VERIFY_RULES,
+  isNearBlank,
+  pickVerifyFrames,
+  verifyCandidate,
+} from "@/lib/identify/verify";
 import { rankResults, type RankedEntry } from "@/lib/identify/rank";
 import type { AnimeResult } from "@/types";
 
@@ -31,8 +43,8 @@ const KAGUYA_2 = media(112641, 40591, "Kaguya-sama wa Kokurasetai?", "Kaguya-sam
 const RIMURU_SPINOFF = media(166381, 55720, "Genjitsu no Rimuru: SUNSHINE in the SLIME");
 
 beforeEach(() => {
-  vi.mocked(searchMediaByTitle).mockReset().mockResolvedValue(null);
-  vi.mocked(searchMediaPage).mockReset().mockResolvedValue([]);
+  ani.pageFor = () => [];
+  vi.mocked(searchMediaBatch).mockClear();
 });
 
 describe("candidates", () => {
@@ -76,41 +88,46 @@ describe("resolve: hashtags", () => {
   });
 
   it("falls back to prefix searches and prefers the shortest (first-season) title", async () => {
-    vi.mocked(searchMediaPage).mockImplementation(async (term: string) =>
-      term === "ousama" ? [media(1, 1, "Ousama Ranking"), KINGS_GAME] : []
-    );
+    ani.pageFor = (term) => (term === "ousama" ? [media(1, 1, "Ousama Ranking"), KINGS_GAME] : []);
     expect((await resolveHashtag("ousamagame", new Set()))?.idMal).toBe(36027);
 
-    vi.mocked(searchMediaPage).mockImplementation(async (term: string) =>
-      term === "kaguya" ? [KAGUYA_2, KAGUYA] : []
-    );
+    ani.pageFor = (term) => (term === "kaguya" ? [KAGUYA_2, KAGUYA] : []);
     expect((await resolveHashtag("kaguyasama", new Set()))?.idMal).toBe(37999);
   });
 
-  it("stops at the first search that matches (AniList allows ~30 calls/min)", async () => {
-    vi.mocked(searchMediaPage).mockResolvedValue([SPARE_ME, SPARE_ME_3]);
-    expect((await resolveHashtag("sparemegreatlord", new Set()))?.idMal).toBe(44406);
-    expect(searchMediaPage).toHaveBeenCalledTimes(1);
+  it("sends all searches for all candidates in ONE AniList request (~30 requests/min allowed)", async () => {
+    ani.pageFor = (term, perPage) =>
+      perPage === 1 ? (term === "King's Game" ? [KINGS_GAME] : []) : term === "spare" ? [SPARE_ME, SPARE_ME_3] : [];
+    const out = await resolveCandidates(
+      [
+        { text: "sparemegreatlord", hashtag: "sparemegreatlord", source: "hashtag", priority: 0 },
+        { text: "King's Game", source: "comments", priority: 2 },
+      ],
+      new Set()
+    );
+    expect(out.map((r) => r.media.idMal)).toEqual([44406, 36027]);
+    expect(searchMediaBatch).toHaveBeenCalledTimes(1);
+    const terms = vi.mocked(searchMediaBatch).mock.calls[0][0].map((t) => t.search);
+    expect(terms).toEqual(["sparemegreatlord", "sparem", "spare", "spar", "King's Game"]);
   });
 
   it("skips excluded and adult entries", async () => {
-    vi.mocked(searchMediaPage).mockResolvedValue([{ ...KINGS_GAME, isAdult: true }]);
+    ani.pageFor = () => [{ ...KINGS_GAME, isAdult: true }];
     expect(await resolveHashtag("ousamagame", new Set())).toBeNull();
-    vi.mocked(searchMediaPage).mockResolvedValue([KINGS_GAME]);
+    ani.pageFor = () => [KINGS_GAME];
     expect(await resolveHashtag("ousamagame", new Set([36027]))).toBeNull();
   });
 });
 
 describe("resolve: titles", () => {
   it("requires a real word overlap with the AniList title", async () => {
-    vi.mocked(searchMediaByTitle).mockResolvedValue(KINGS_GAME);
+    ani.pageFor = () => [KINGS_GAME];
     expect((await resolveTitle("King's Game The Animation", new Set()))?.idMal).toBe(36027);
     expect(await resolveTitle("really good i think", new Set())).toBeNull();
   });
 
   it("dedupes candidates that resolve to the same anime, keeping the higher priority one", async () => {
-    vi.mocked(searchMediaPage).mockResolvedValue([KINGS_GAME]);
-    vi.mocked(searchMediaByTitle).mockResolvedValue(KINGS_GAME);
+    ani.pageFor = () => [KINGS_GAME];
     const out = await resolveCandidates(
       [
         { text: "King's Game", source: "comments", priority: 2 },
@@ -151,6 +168,29 @@ describe("verify", () => {
     expect(picked.map((f) => [f.variant, f.timestampSec])).toEqual([["full", 5], ["full", 9]]);
   });
 
+  it("prefers the 16:9 band, alternating with full frames, and skips tiny crops", () => {
+    const frames = [
+      { base64: jpeg(MIN_CROP_FRAME_BYTES - 500), variant: "band" as const, timestampSec: 3 }, // near-blank crop
+      { base64: jpeg(20_000), variant: "band" as const, timestampSec: 5 },
+      { base64: jpeg(15_000), variant: "band" as const, timestampSec: 9 },
+      { base64: jpeg(30_000), variant: "full" as const, timestampSec: 7 },
+    ];
+    expect(pickVerifyFrames(frames, 3).map((f) => [f.variant, f.timestampSec])).toEqual([
+      ["band", 5], ["full", 7], ["band", 9],
+    ]);
+  });
+
+  it("treats 4–8 KB crops and small full frames as near-blank", () => {
+    expect(isNearBlank("bottomRight", 5_000)).toBe(true);
+    expect(isNearBlank("band", 20_000)).toBe(false);
+    expect(isNearBlank("full", 10_000)).toBe(true);
+  });
+
+  it("uses a lower bar for creator hashtags and two agreeing frames for comments", () => {
+    expect(VERIFY_RULES.hashtag.minSimilarity).toBeLessThan(VERIFY_RULES.comments.minSimilarity);
+    expect(VERIFY_RULES.comments.requireAll).toBe(true);
+  });
+
   const frameBytes = [
     { bytes: new Uint8Array(10), timestampSec: 1, variant: "full" },
     { bytes: new Uint8Array(10), timestampSec: 2, variant: "full" },
@@ -170,6 +210,15 @@ describe("verify", () => {
   it("reports the best measured similarity when it is too low", async () => {
     const search = vi.fn().mockResolvedValueOnce(res(0.6)).mockResolvedValueOnce(res(0.7));
     expect(await verifyCandidate(7, frameBytes, search)).toMatchObject({ verified: false, similarity: 0.7, searches: 2 });
+  });
+
+  it("with requireAll, one disagreeing frame rejects (a single 89.8% comment hit is not enough)", async () => {
+    const search = vi.fn().mockResolvedValueOnce(res(0.898)).mockResolvedValueOnce(res(0.6));
+    expect(await verifyCandidate(7, frameBytes, search, { minSimilarity: 0.85, requireAll: true }))
+      .toMatchObject({ verified: false, similarity: 0.898, searches: 2 });
+    const agree = vi.fn().mockResolvedValueOnce(res(0.9)).mockResolvedValueOnce(res(0.88));
+    expect(await verifyCandidate(7, frameBytes, agree, { minSimilarity: 0.85, requireAll: true }))
+      .toMatchObject({ verified: true, searches: 2 });
   });
 
   it("returns similarity null when trace.moe has nothing for that anime", async () => {

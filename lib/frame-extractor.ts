@@ -33,7 +33,17 @@ const FALLBACK_SCALE = "scale=640:640:force_original_aspect_ratio=decrease";
  * inset while the creator talks full-screen. The `full` variant is the entire
  * TikTok frame; corner variants are fallbacks for PiP layouts.
  */
+/**
+ * 16:9 band from the middle of a 9:16 frame — where edits usually place the
+ * anime (letterboxed, with blur/text above and below). Needs ih ≥ iw·9/16, so it
+ * simply fails (and is skipped) on landscape videos.
+ */
+const BAND_CROP = "crop=iw:trunc(iw*9/32)*2:0:trunc((ih-iw*9/16)/4)*2";
+
 export const FRAME_VARIANTS = {
+  band: BAND_CROP + "," + CROP_SCALE,
+  /** Mirrored edits (common to dodge copyright detection). */
+  bandFlip: BAND_CROP + ",hflip," + CROP_SCALE,
   full: FULL_SCALE,
   center:
     "crop=iw:trunc(ih*0.70/2)*2:0:trunc(ih*0.15/2)*2," + CROP_SCALE,
@@ -309,7 +319,7 @@ async function collectSceneTimestamps(
   return dedupeTimestamps(timestamps);
 }
 
-function buildEvenTimestamps(duration: number, count = IS_CONSTRAINED ? 3 : 6): number[] {
+function buildEvenTimestamps(duration: number, count = IS_CONSTRAINED ? 5 : 6): number[] {
   const introSkip = introSkipSeconds(duration);
   const start = Math.max(introSkip, duration * 0.25);
   const end = duration * 0.97;
@@ -326,11 +336,13 @@ function buildEvenTimestamps(duration: number, count = IS_CONSTRAINED ? 3 : 6): 
 /** Prefer full frames first; PiP corner crops are fallbacks for reaction layouts. */
 export function sortFramesForSearch(frames: ExtractedFrame[]): ExtractedFrame[] {
   const variantPriority: Record<FrameVariant, number> = {
-    full: 0,
-    center: 1,
-    bottomRight: 2,
-    topRight: 3,
-    bottomLeft: 4,
+    band: 0,
+    full: 1,
+    bandFlip: 2,
+    center: 3,
+    bottomRight: 4,
+    topRight: 5,
+    bottomLeft: 6,
   };
 
   return [...frames].sort((a, b) => {
@@ -356,16 +368,17 @@ async function extractFromSource(
   deadlineAt?: number
 ): Promise<ExtractedFrame[]> {
   const isUrl = source.startsWith("http://") || source.startsWith("https://");
+  // Band first: most edits letterbox the anime in the middle of the 9:16 frame.
   const pipVariants: FrameVariant[] = IS_CONSTRAINED
-    ? ["full", "bottomRight"]
-    : ["full", "bottomRight", "topRight", "center"];
+    ? ["band", "full", "bandFlip"]
+    : ["band", "full", "bandFlip", "bottomRight", "topRight"];
   const evenVariants: FrameVariant[] = IS_CONSTRAINED
-    ? ["full", "bottomRight"]
-    : ["full", "bottomRight", "topRight"];
+    ? ["band", "full", "bandFlip"]
+    : ["band", "full", "bandFlip", "bottomRight", "topRight"];
 
   const evenTimestamps = buildEvenTimestamps(duration);
   const sceneSample = IS_CONSTRAINED ? [] : dedupeTimestamps(sceneTimestamps).slice(-6);
-  const maxTimestamps = IS_CONSTRAINED ? 4 : 10;
+  const maxTimestamps = IS_CONSTRAINED ? 5 : 10;
   const allTimestamps = dedupeTimestamps([...evenTimestamps, ...sceneSample]).slice(-maxTimestamps);
 
   console.log(

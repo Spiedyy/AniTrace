@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import { fetchTikTokVideo, type TikWMData } from "@/lib/tikwm";
 import { searchByBuffer } from "@/lib/tracemoe";
 import { bytesFromDataUrl, isValidSearchImage } from "@/lib/image-bytes";
-import { getMediaByAnilistId } from "@/lib/anilist";
+import { getMediaByIds } from "@/lib/anilist";
 import { extractFrames, framesForAiIdentification, type ExtractedFrame } from "@/lib/frame-extractor";
 import { identifyAnimeFromImages, readAnimeNamesFromSlide } from "@/lib/ai-identify";
 import {
@@ -18,8 +18,8 @@ import { isSafeRemoteUrl } from "@/lib/safe-url";
 import {
   MIN_SIMILARITY_SINGLE,
   MIN_SIMILARITY_CONSENSUS,
+  GENERIC_TAGS,
   extractHashtags,
-  titleMatchesHashtag,
   getBestMatches,
 } from "@/lib/matching";
 import {
@@ -29,8 +29,9 @@ import {
   identifySlots,
 } from "@/lib/rate-limit";
 import { TtlCache, identifyCacheKey } from "@/lib/result-cache";
-import { buildTextCandidates, type TextCandidate } from "@/lib/identify/candidates";
+import { buildTextCandidates, normalizeHashtag, type TextCandidate } from "@/lib/identify/candidates";
 import {
+  hashtagMatchScore,
   isUsableMedia,
   mediaToAnimeResult,
   resolveCandidates,
@@ -39,12 +40,13 @@ import {
   type ResolvedMedia,
 } from "@/lib/identify/resolve";
 import {
-  MIN_FULL_FRAME_BYTES,
   VERIFY_FRAMES_PER_CANDIDATE,
+  VERIFY_RULES,
+  isNearBlank,
   pickVerifyFrames,
   verifyCandidate,
-  type FrameBytes,
 } from "@/lib/identify/verify";
+import type { SuggestionSource } from "@/types";
 import { rankResults, suggestionTier, type RankedEntry } from "@/lib/identify/rank";
 
 export const maxDuration = 60;
@@ -262,7 +264,17 @@ function unverifiedEntry(rc: ResolvedCandidate): RankedEntry {
 
 interface TaggedResult { result: TraceMoeResult; frame: number }
 
-/** Distinct frames on which this anime scored at least `min`. */
+/** Does one of the post's (non-generic) hashtags name this anime? */
+function hashtagsName(hashtags: Set<string>, media: ResolvedMedia): boolean {
+  for (const raw of hashtags) {
+    const tag = normalizeHashtag(raw);
+    if (GENERIC_TAGS.has(tag) || tag.length < 5) continue;
+    if (hashtagMatchScore(tag, media) > 0) return true;
+  }
+  return false;
+}
+
+/** Distinct moments (video seconds, or slides) on which this anime scored at least `min`. */
 function frameAgreement(tagged: TaggedResult[], anilistId: number, min: number): number {
   return new Set(tagged.filter((t) => t.result.anilist === anilistId && t.result.similarity >= min).map((t) => t.frame)).size;
 }
@@ -296,12 +308,14 @@ async function identifyVideo(ctx: IdentifyContext): Promise<RankedEntry[]> {
   /** Candidates whose restricted search found the anime but it didn't look like the video. */
   const contradicted = new Set<number>();
 
-  const verify = async (media: ResolvedMedia, label: string) => {
+  const verify = async (media: ResolvedMedia, label: string, source: SuggestionSource) => {
     if (!verifyFrames.length || quotaDepleted || searchesLeft <= 0 || !hasTime(5_000)) return null;
+    const rule = VERIFY_RULES[source];
     const outcome = await verifyCandidate(
       media.id,
       verifyFrames.slice(0, Math.min(VERIFY_FRAMES_PER_CANDIDATE, searchesLeft)),
-      searchByBuffer
+      searchByBuffer,
+      rule
     );
     searchesLeft -= outcome.searches;
     quotaDepleted ||= outcome.quotaDepleted;
@@ -309,13 +323,17 @@ async function identifyVideo(ctx: IdentifyContext): Promise<RankedEntry[]> {
       `[identify] Verify ${label} → ${media.title.english ?? media.title.romaji}: ` +
       `${pct(outcome.similarity)} ${outcome.verified ? "✓ confirmed" : "✗"}`
     );
-    if (!outcome.verified && outcome.similarity != null) contradicted.add(media.id);
+    // Only doubtful sources can be contradicted. A creator's own hashtag/caption
+    // stays a suggestion even when edits keep the measured similarity low.
+    if (!outcome.verified && outcome.similarity != null && (source === "comments" || source === "ai")) {
+      contradicted.add(media.id);
+    }
     return outcome;
   };
 
   // Step 1 — text proposes, video confirms.
   for (const rc of resolved.slice(0, MAX_VERIFY_CANDIDATES)) {
-    const outcome = await verify(rc.media, `${rc.candidate.source}:"${rc.candidate.text}"`);
+    const outcome = await verify(rc.media, `${rc.candidate.source}:"${rc.candidate.text}"`, rc.candidate.source);
     if (outcome?.verified) {
       entries.push({
         tier: 0,
@@ -340,15 +358,16 @@ async function identifyVideo(ctx: IdentifyContext): Promise<RankedEntry[]> {
     const { base64, variant, timestampSec } = frames[i];
     const bytes = bytesFromDataUrl(base64);
     if (!bytes) continue;
-    // Near-blank full frames (fades, black) match random anime at 95%+.
-    if (variant === "full" && bytes.length < MIN_FULL_FRAME_BYTES) {
-      console.log(`[identify] Frame ${i + 1} full@${timestampSec.toFixed(1)}s skipped — near-blank (${bytes.length} B)`);
+    // Near-blank frames/crops (fades, black, tiny corners) match random anime at 95%+.
+    if (isNearBlank(variant, bytes.length)) {
+      console.log(`[identify] Frame ${i + 1} ${variant}@${timestampSec.toFixed(1)}s skipped — near-blank (${bytes.length} B)`);
       continue;
     }
     try {
       searchesLeft--;
       const res = await searchByBuffer(bytes, "image/jpeg");
-      for (const r of res.result ?? []) tagged.push({ result: r, frame: i });
+      // Tag by moment, not by crop: band + full of the same second are one sighting.
+      for (const r of res.result ?? []) tagged.push({ result: r, frame: Math.round(timestampSec) });
       const top = (res.result ?? [])[0];
       console.log(
         `[identify] Frame ${i + 1} ${variant}@${timestampSec.toFixed(1)}s (${Math.round(bytes.length / 1024)} KB):`,
@@ -383,16 +402,14 @@ async function identifyVideo(ctx: IdentifyContext): Promise<RankedEntry[]> {
   // Step 3 — turn visual groups into results with their measured similarity.
   const minSingle = coverOnly ? 0.60 : MIN_SIMILARITY_SINGLE;
   const minConsensus = coverOnly ? 0.47 : MIN_SIMILARITY_CONSENSUS;
-  const groups = getBestMatches(tagged.map((t) => t.result), minSingle, minConsensus);
-  for (const group of groups.slice(0, 3)) {
-    if (!hasTime(2_000)) break;
-    const media = await getMediaByAnilistId(group.anilistId);
+  const groups = getBestMatches(tagged.map((t) => t.result), minSingle, minConsensus).slice(0, 3);
+  const groupMedia = groups.length > 0 && hasTime(2_000) ? await getMediaByIds(groups.map((g) => g.anilistId)) : new Map();
+  for (const group of groups) {
+    const media = groupMedia.get(group.anilistId);
     if (!isUsableMedia(media) || ctx.excluded.has(media.idMal)) continue;
     const best = group.results.reduce((a, b) => (a.similarity > b.similarity ? a : b));
     const frameCount = frameAgreement(tagged, group.anilistId, minSingle);
-    const corroborated =
-      candidateIds.has(group.anilistId) ||
-      titleMatchesHashtag(ctx.hashtags, media.title.romaji, media.title.english, ...(media.synonyms ?? []));
+    const corroborated = candidateIds.has(group.anilistId) || hashtagsName(ctx.hashtags, media);
     const confirmed = !coverOnly && (frameCount >= 2 || corroborated);
     console.log(
       `[identify] Visual: ${media.title.english ?? media.title.romaji} ${pct(best.similarity)} ` +
@@ -428,7 +445,7 @@ async function identifyVideo(ctx: IdentifyContext): Promise<RankedEntry[]> {
 async function identifyWithAi(
   ctx: IdentifyContext,
   images: string[],
-  verify: (media: ResolvedMedia, label: string) => Promise<{ verified: boolean; similarity: number | null; episode: number | string | null } | null>
+  verify: (media: ResolvedMedia, label: string, source: SuggestionSource) => Promise<{ verified: boolean; similarity: number | null; episode: number | string | null } | null>
 ): Promise<RankedEntry | null> {
   try {
     const hashtagList = [...ctx.hashtags];
@@ -443,7 +460,7 @@ async function identifyWithAi(
       console.warn(`[identify] AI said "${ai.title}" (${ai.confidence}) but AniList has no match — dropping`);
       return null;
     }
-    const outcome = await verify(media, `ai:"${ai.title}"`);
+    const outcome = await verify(media, `ai:"${ai.title}"`, "ai");
     if (outcome?.verified) {
       return {
         tier: 0,
@@ -552,9 +569,10 @@ async function identifySlideshow(ctx: IdentifyContext): Promise<RankedEntry[]> {
     }
   }
 
-  for (const group of getBestMatches(tagged.map((t) => t.result))) {
-    if (confirmedIds.has(group.anilistId) || !hasTime(2_000)) continue;
-    const media = await getMediaByAnilistId(group.anilistId);
+  const slideGroups = getBestMatches(tagged.map((t) => t.result)).filter((g) => !confirmedIds.has(g.anilistId));
+  const slideMedia = slideGroups.length > 0 ? await getMediaByIds(slideGroups.map((g) => g.anilistId)) : new Map();
+  for (const group of slideGroups) {
+    const media = slideMedia.get(group.anilistId);
     if (!isUsableMedia(media) || ctx.excluded.has(media.idMal)) continue;
     const best = group.results.reduce((a, b) => (a.similarity > b.similarity ? a : b));
     entries.push({

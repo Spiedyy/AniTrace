@@ -4,7 +4,7 @@
  * result card shows — so the identify flow no longer depends on Jikan.
  */
 import type { AnimeResult, MatchSource, SuggestionSource } from "@/types";
-import { searchMediaByTitle, searchMediaPage, type AniListMedia } from "@/lib/anilist";
+import { searchMediaBatch, type AniListMedia, type SearchTerm } from "@/lib/anilist";
 import { titleOverlap } from "@/lib/matching";
 import type { TextCandidate } from "@/lib/identify/candidates";
 
@@ -79,22 +79,19 @@ function bestHashtagMatch(tag: string, list: AniListMedia[], excluded: Set<numbe
   return best?.media ?? null;
 }
 
-/**
- * Hashtags are written without spaces, which AniList search can't match
- * ("ousamagame" → nothing, "ousama" → King's Game). Search the raw tag, then
- * a few first-word prefixes, and keep a result whose compact title matches.
- */
-export async function resolveHashtag(tag: string, excluded: Set<number>): Promise<ResolvedMedia | null> {
-  for (const term of [tag, ...hashtagPrefixes(tag)]) {
-    const media = bestHashtagMatch(tag, await searchMediaPage(term), excluded);
-    if (media) return media;
+/** Search terms for one candidate, in the order they are tried. */
+function termsFor(candidate: TextCandidate): SearchTerm[] {
+  if (candidate.hashtag) {
+    return [
+      { search: candidate.hashtag, perPage: 10 },
+      ...hashtagPrefixes(candidate.hashtag).map((p) => ({ search: p, perPage: 20 })),
+    ];
   }
-  return null;
+  return [{ search: candidate.text, perPage: 1 }];
 }
 
-/** Resolve a free-text title (caption, comment, AI answer). Requires a real title overlap. */
-export async function resolveTitle(text: string, excluded: Set<number>): Promise<ResolvedMedia | null> {
-  const media = await searchMediaByTitle(text);
+function titleMatch(text: string, page: AniListMedia[] | null, excluded: Set<number>): ResolvedMedia | null {
+  const media = page?.[0];
   if (!isUsable(media) || excluded.has(media.idMal)) return null;
   const overlaps = titleOverlap(text, {
     title: media.title.romaji,
@@ -104,30 +101,56 @@ export async function resolveTitle(text: string, excluded: Set<number>): Promise
   return overlaps ? media : null;
 }
 
-export async function resolveCandidate(
-  candidate: TextCandidate,
-  excluded: Set<number>
-): Promise<ResolvedCandidate | null> {
-  try {
-    const media = candidate.hashtag
-      ? await resolveHashtag(candidate.hashtag, excluded)
-      : await resolveTitle(candidate.text, excluded);
-    return media ? { candidate, media } : null;
-  } catch {
-    return null;
+function pickMatch(candidate: TextCandidate, pages: (AniListMedia[] | null)[], excluded: Set<number>): ResolvedMedia | null {
+  if (!candidate.hashtag) return titleMatch(candidate.text, pages[0], excluded);
+  // Hashtags are written without spaces, which AniList search can't match
+  // ("ousamagame" → nothing, "ousama" → King's Game): try the raw tag, then
+  // first-word prefixes, keeping a result whose compact title matches the tag.
+  for (const page of pages) {
+    const media = bestHashtagMatch(candidate.hashtag, page ?? [], excluded);
+    if (media) return media;
   }
+  return null;
 }
 
-/** Resolve all candidates in parallel; keeps priority order and drops duplicate anime. */
+/**
+ * Resolve all candidates with ONE AniList request (batched searches — AniList
+ * allows only ~30 requests/minute). Keeps priority order, drops duplicate anime.
+ */
 export async function resolveCandidates(
   candidates: TextCandidate[],
   excluded: Set<number>
 ): Promise<ResolvedCandidate[]> {
-  const resolved = (await Promise.all(candidates.map((c) => resolveCandidate(c, excluded))))
-    .filter((r): r is ResolvedCandidate => !!r)
-    .sort((a, b) => a.candidate.priority - b.candidate.priority);
+  if (candidates.length === 0) return [];
+  const termLists = candidates.map(termsFor);
+  let pages: (AniListMedia[] | null)[];
+  try {
+    pages = await searchMediaBatch(termLists.flat());
+  } catch {
+    return [];
+  }
+  const resolved: ResolvedCandidate[] = [];
+  let offset = 0;
+  candidates.forEach((candidate, i) => {
+    const slice = pages.slice(offset, offset + termLists[i].length);
+    offset += termLists[i].length;
+    const media = pickMatch(candidate, slice, excluded);
+    if (media) resolved.push({ candidate, media });
+  });
+  resolved.sort((a, b) => a.candidate.priority - b.candidate.priority);
   const seen = new Set<number>();
   return resolved.filter((r) => (seen.has(r.media.id) ? false : (seen.add(r.media.id), true)));
+}
+
+export async function resolveHashtag(tag: string, excluded: Set<number>): Promise<ResolvedMedia | null> {
+  const [r] = await resolveCandidates([{ text: tag, hashtag: tag, source: "hashtag", priority: 0 }], excluded);
+  return r?.media ?? null;
+}
+
+/** Resolve a free-text title (caption, comment, AI answer). Requires a real title overlap. */
+export async function resolveTitle(text: string, excluded: Set<number>): Promise<ResolvedMedia | null> {
+  const [r] = await resolveCandidates([{ text, source: "caption", priority: 0 }], excluded);
+  return r?.media ?? null;
 }
 
 export function mediaToAnimeResult(
