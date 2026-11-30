@@ -720,7 +720,7 @@ export default function Home() {
           <p style={{ margin: 0, fontSize: "14px" }}>
             Paste a TikTok URL above to identify the anime
           </p>
-          <p style={{ margin: "4px 0 0", fontSize: "12px", opacity: 0.7 }}>
+          <p style={{ margin: "4px 0 0", fontSize: "12px" }}>
             Works with anime clips, edits, AMVs, and scene compilations
           </p>
         </div>

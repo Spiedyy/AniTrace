@@ -50,3 +50,8 @@ next-env.d.ts
 
 # vitest reporter output (local)
 /.vitest/
+
+# Playwright output (local)
+/test-results/
+/playwright-report/
+/tests/e2e/test-results/
