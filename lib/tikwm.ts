@@ -27,13 +27,20 @@ export async function fetchTikTokVideo(tiktokUrl: string): Promise<TikWMData> {
   });
 
   if (!response.ok) {
-    throw new Error(`TikWM request failed: ${response.status}`);
+    throw new Error(`TikWM HTTP ${response.status}`);
   }
 
-  const data = await response.json();
+  const text = await response.text();
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    // e.g. a Cloudflare challenge page instead of JSON when TikWM blocks a server
+    throw new Error(`TikWM returned non-JSON (${text.length} chars, starts "${text.slice(0, 40).replace(/s+/g, " ")}")`);
+  }
 
   if (data.code !== 0) {
-    throw new Error(data.msg || "TikWM API error");
+    throw new Error(`TikWM code ${data.code}: ${String(data.msg ?? "API error").slice(0, 120)}`);
   }
 
   const slideImages: string[] | null =

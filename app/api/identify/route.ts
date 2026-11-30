@@ -222,7 +222,10 @@ async function runIdentify(
     stage("download");
     try {
       video = await fetchTikTokVideo(tiktokUrl.trim());
-    } catch {
+    } catch (err) {
+      // TikWM's own reason (status / "msg") — no user content. Needed to tell
+      // a private video from TikWM refusing this server (rate limit, IP block).
+      console.warn("[identify] TikWM failed:", err instanceof Error ? err.message : String(err));
       return {
         status: 422,
         data: {
