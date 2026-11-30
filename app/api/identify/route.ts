@@ -118,7 +118,7 @@ export async function POST(request: NextRequest): Promise<Response> {
   }
 
   try {
-    const response = await runIdentify(url, excludeMalIds);
+    const response = await runIdentify(url, excludeMalIds, request.signal);
     if (response.status === 200) {
       const data = (await response.clone().json()) as IdentifyResponse;
       // Only cache real answers — never transient failures or empty results.
@@ -146,13 +146,19 @@ interface IdentifyContext {
   startedAt: number;
   /** Every image sent to trace.moe — kept only in development (memory on Render). */
   debugImages: string[];
+  /** Fires when the client disconnects — stop spending quota and CPU. */
+  signal?: AbortSignal;
 }
 
 const IS_DEV = process.env.NODE_ENV === "development";
 
-async function runIdentify(tiktokUrl: string, excludeMalIds: number[]): Promise<Response> {
+async function runIdentify(tiktokUrl: string, excludeMalIds: number[], signal?: AbortSignal): Promise<Response> {
   const startedAt = Date.now();
-  const hasTime = (reserveMs = 0) => Date.now() - startedAt < IDENTIFY_DEADLINE_MS - reserveMs;
+  // An aborted request (user closed the app) has no time left: every loop that
+  // spends trace.moe quota or AniList calls checks this before the next step.
+  const hasTime = (reserveMs = 0) =>
+    !signal?.aborted && Date.now() - startedAt < IDENTIFY_DEADLINE_MS - reserveMs;
+  signal?.addEventListener("abort", () => console.log("[identify] Client disconnected — stopping"), { once: true });
 
   try {
     let video: TikWMData;
@@ -189,6 +195,7 @@ async function runIdentify(tiktokUrl: string, excludeMalIds: number[]): Promise<
       hasTime,
       startedAt,
       debugImages: [],
+      signal,
     };
 
     const entries = isSlideshow ? await identifySlideshow(ctx) : await identifyVideo(ctx);
@@ -302,7 +309,7 @@ async function identifyVideo(ctx: IdentifyContext): Promise<RankedEntry[]> {
 
   // Frames download while the text candidates resolve.
   const frameDeadlineAt = ctx.startedAt + IDENTIFY_DEADLINE_MS - 18_000;
-  const framesPromise = extractFrames(sources[0], video.duration, sources.slice(1), frameDeadlineAt)
+  const framesPromise = extractFrames(sources[0], video.duration, sources.slice(1), frameDeadlineAt, ctx.signal)
     .catch((err) => { console.warn("[identify] Frame extraction error:", err); return [] as ExtractedFrame[]; });
   const [frames, resolved] = await Promise.all([framesPromise, resolveAllCandidates(ctx)]);
   console.log("[identify] Extracted frame variants:", frames.length);

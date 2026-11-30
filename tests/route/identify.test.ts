@@ -316,6 +316,33 @@ describe("visual identification", () => {
   });
 });
 
+describe("client disconnect", () => {
+  it("stops spending trace.moe quota and Claude credit once the request is aborted", async () => {
+    const { url, ip } = nextIds();
+    const controller = new AbortController();
+    vi.mocked(fetchTikTokVideo).mockResolvedValue(video({ title: "x #akamegakill" }));
+    ani.page = [AKAME_MEDIA];
+    vi.mocked(extractFrames).mockImplementation(async (_u, _d, _a, _dl, signal) => {
+      controller.abort(); // user closes the app while frames are extracted
+      expect(signal?.aborted).toBe(true);
+      return [frame(5), frame(10)];
+    });
+
+    const res = await POST(
+      new NextRequest("http://localhost/api/identify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-forwarded-for": ip },
+        body: JSON.stringify({ url }),
+        signal: controller.signal,
+      })
+    );
+
+    expect(res.status).toBe(200);
+    expect(searchByBuffer).not.toHaveBeenCalled();
+    expect(identifyAnimeFromImages).not.toHaveBeenCalled();
+  });
+});
+
 describe("abuse and cost protection", () => {
   it("returns 429 with Retry-After after 20 searches per IP per hour", async () => {
     vi.mocked(fetchTikTokVideo).mockRejectedValue(new Error("private"));

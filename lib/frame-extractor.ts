@@ -6,6 +6,7 @@ import { pipeline } from "stream/promises";
 import { tmpdir } from "os";
 import path from "path";
 import crypto from "crypto";
+import { AsyncLocalStorage } from "async_hooks";
 import { isValidSearchImage, TRACE_MOE_MAX_BYTES } from "@/lib/image-bytes";
 import { isSafeRemoteUrl } from "@/lib/safe-url";
 
@@ -85,31 +86,52 @@ export const FFMPEG_SAFE_ARGS = [
 /** TikTok clips are short; anything larger is not a clip we want to process. */
 const MAX_VIDEO_BYTES = 80 * 1024 * 1024;
 
+/**
+ * Abort signal of the extractFrames() call this code runs under. Kept in
+ * AsyncLocalStorage so every ffmpeg spawn and download inside one extraction
+ * can be stopped (client gone, answer found) without threading a parameter
+ * through every helper. Orphaned ffmpeg processes on Render free cost CPU and
+ * memory that the next search needs.
+ */
+const abortContext = new AsyncLocalStorage<AbortSignal | undefined>();
+const currentSignal = () => abortContext.getStore();
+const isAborted = () => currentSignal()?.aborted === true;
+
 async function spawnFfmpeg(
   args: string[],
   timeoutMs = IS_CONSTRAINED ? 15_000 : 60_000
 ): Promise<{ ok: boolean; stderr: string }> {
+  const signal = currentSignal();
+  if (signal?.aborted) return { ok: false, stderr: "aborted" };
   return new Promise((resolve) => {
     // Only the protocols we actually need. ffmpeg otherwise accepts file:,
     // concat:, data: … and the input URLs come from a third party (TikWM).
     const child = spawn(ffmpegBin, [...FFMPEG_SAFE_ARGS, ...args]);
+    const onAbort = () => {
+      child.kill("SIGKILL");
+      finish(false);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
     const stderrChunks: string[] = [];
     child.stderr?.on("data", (chunk: Buffer) => stderrChunks.push(chunk.toString()));
 
     let done = false;
-    const finish = (ok: boolean) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    function finish(ok: boolean) {
       if (!done) {
         done = true;
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
         resolve({ ok, stderr: stderrChunks.join("") });
       }
-    };
+    }
 
     child.on("close", (code) => finish(code === 0));
     child.on("error", (err) => {
       console.warn("[frame-extractor] spawn error:", err.message);
       finish(false);
     });
-    setTimeout(() => {
+    timer = setTimeout(() => {
       child.kill();
       finish(false);
     }, timeoutMs);
@@ -120,10 +142,11 @@ async function downloadVideo(url: string, dest: string): Promise<boolean> {
   const controller = new AbortController();
   const timeoutMs = IS_CONSTRAINED ? 12_000 : 45_000;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const outer = currentSignal();
   try {
     const res = await fetch(url, {
       headers: { "User-Agent": UA, Referer: "https://www.tiktok.com/" },
-      signal: controller.signal,
+      signal: outer ? AbortSignal.any([controller.signal, outer]) : controller.signal,
     });
     if (!res.ok) {
       console.warn(`[frame-extractor] Fetch ${res.status} for video URL`);
@@ -392,6 +415,10 @@ async function extractFromSource(
 
   const frames: ExtractedFrame[] = [];
   for (const ts of allTimestamps) {
+    if (isAborted()) {
+      console.warn(`[frame-extractor] Aborted after ${frames.length} frame(s) — stopping extraction`);
+      break;
+    }
     if (deadlineAt != null && Date.now() >= deadlineAt) {
       console.warn(
         `[frame-extractor] Deadline reached after ${frames.length} frame(s) — stopping extraction`
@@ -422,11 +449,23 @@ async function extractFromSource(
  *
  * @param deadlineAt - Optional wall-clock ms deadline; extraction stops early to leave
  *   time for trace.moe / enrichment on Vercel.
+ * @param signal - Abort: kills running ffmpeg, stops the download and returns
+ *   the frames extracted so far.
  */
-export async function extractFrames(
+export function extractFrames(
   videoUrl: string,
   duration: number,
   altVideoUrls: string[] = [],
+  deadlineAt?: number,
+  signal?: AbortSignal
+): Promise<ExtractedFrame[]> {
+  return abortContext.run(signal, () => extractFramesInner(videoUrl, duration, altVideoUrls, deadlineAt));
+}
+
+async function extractFramesInner(
+  videoUrl: string,
+  duration: number,
+  altVideoUrls: string[],
   deadlineAt?: number
 ): Promise<ExtractedFrame[]> {
   const id = crypto.randomBytes(8).toString("hex");
@@ -444,6 +483,10 @@ export async function extractFrames(
 
     let downloaded = false;
     for (const url of urlsToTry) {
+      if (isAborted()) {
+        console.warn("[frame-extractor] Aborted before download");
+        return [];
+      }
       if (deadlineAt != null && Date.now() >= deadlineAt) {
         console.warn("[frame-extractor] Deadline reached before download — aborting");
         return [];
@@ -475,9 +518,10 @@ export async function extractFrames(
       return sortFramesForSearch(frames);
     }
 
+    if (isAborted()) return [];
     console.log("[frame-extractor] Download failed — trying direct URL extraction");
     for (const url of urlsToTry) {
-      if (deadlineAt != null && Date.now() >= deadlineAt) break;
+      if (isAborted() || (deadlineAt != null && Date.now() >= deadlineAt)) break;
       console.log(`[frame-extractor] Direct URL extraction: ${url.slice(0, 80)}...`);
       const frames = await extractFromSource(url, duration, tmpDir, [], "url", deadlineAt);
       if (frames.length > 0) {

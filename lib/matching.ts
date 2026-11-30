@@ -4,7 +4,12 @@
  * export route handlers and segment config).
  */
 import type { TraceMoeResult } from "@/types";
-import type { JikanAnime } from "@/lib/jikan";
+/** The title fields titleOverlap compares against (AniList data, MAL-style names). */
+export interface TitleFields {
+  title: string | null | undefined;
+  title_english?: string | null;
+  title_synonyms?: string[] | null;
+}
 
 // TikTok clips often have text overlays and color grading that reduce trace.moe similarity by 5–10%.
 // Single frame needs good confidence; consensus across 2+ frames is more reliable.
@@ -46,7 +51,7 @@ export interface TraceMoeGroup {
   anilistId: number;
   results: TraceMoeResult[];
   avgSimilarity: number;
-  /** Filename from the highest-similarity result — used as Jikan title-search fallback. */
+  /** Filename from the highest-similarity result (for logs). */
   bestFilename: string;
 }
 
@@ -125,10 +130,10 @@ export function getLowConfidenceMatches(
 }
 
 /**
- * Returns true when the candidate meaningfully overlaps the Jikan anime title.
+ * Returns true when the candidate meaningfully overlaps the anime's titles.
  * Requires a distinctive word match — common adjectives like "cute" alone are not enough.
  */
-export function titleOverlap(candidate: string, jikanAnime: JikanAnime): boolean {
+export function titleOverlap(candidate: string, anime: TitleFields): boolean {
   const WEAK_WORDS = new Set([
     "cute", "pretty", "hot", "sexy", "beautiful", "funny", "sad", "good",
     "great", "best", "bad", "girl", "boy", "love", "dark", "blood", "new",
@@ -144,9 +149,9 @@ export function titleOverlap(candidate: string, jikanAnime: JikanAnime): boolean
   if (words.length === 0) return false;
 
   const haystack = [
-    jikanAnime.title,
-    jikanAnime.title_english,
-    ...(jikanAnime.title_synonyms ?? []),
+    anime.title,
+    anime.title_english,
+    ...(anime.title_synonyms ?? []),
   ]
     .filter(Boolean)
     .join(" ")
