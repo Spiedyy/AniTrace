@@ -16,6 +16,7 @@
  *      cache lives in memory and would make repeat runs look instant.
  *   2. pnpm eval                       # all fixtures
  *      pnpm eval -- --tag edited       # only one tag
+ *      pnpm eval -- --exclude-tag slideshow   # skip slideshows (each slide may cost a Claude call)
  *      pnpm eval -- --base http://localhost:3000 --limit 10
  *
  * Results are written to eval/results/<timestamp>.json so runs can be compared.
@@ -34,6 +35,7 @@ const arg = (name, fallback) => {
 
 const BASE = arg("base", process.env.EVAL_BASE_URL ?? "http://localhost:3000");
 const TAG = arg("tag", null);
+const EXCLUDE_TAG = arg("exclude-tag", null);
 const LIMIT = Number(arg("limit", "0")) || Infinity;
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -46,6 +48,7 @@ const fixtures = JSON.parse(await readFile(path.join(ROOT, "eval", "fixtures.jso
   }))
   .filter((f) => f.url && f.accept.length > 0)
   .filter((f) => !TAG || (f.tags ?? []).includes(TAG))
+  .filter((f) => !EXCLUDE_TAG || !(f.tags ?? []).includes(EXCLUDE_TAG))
   .slice(0, LIMIT);
 
 if (fixtures.length === 0) {
