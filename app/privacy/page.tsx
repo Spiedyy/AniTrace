@@ -54,7 +54,9 @@ export default function PrivacyPage() {
       <ul>
         <li>
           <strong>TikWM</strong> (tikwm.com) — receives the TikTok link and returns the public video, caption
-          and public comments.
+          and public comments. <strong>Your browser contacts TikWM directly</strong> for this (TikWM does not
+          accept requests from our server), so TikWM sees your IP address. Our server forwards nothing else
+          about you to TikWM.
         </li>
         <li>
           <strong>trace.moe</strong> — receives still frames from the video (or the slideshow images) to find

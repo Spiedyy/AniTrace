@@ -7,7 +7,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { setTitleIndexForTests } from "@/lib/title-index";
 import { NextRequest } from "next/server";
 
-vi.mock("@/lib/tikwm", () => ({ fetchTikTokVideo: vi.fn() }));
+vi.mock("@/lib/tikwm", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/tikwm")>()),
+  fetchTikTokVideo: vi.fn(),
+}));
 vi.mock("@/lib/tracemoe", () => ({ searchByBuffer: vi.fn() }));
 /**
  * AniList mock: `ani.title` answers title lookups (perPage 1), `ani.page` answers
@@ -405,6 +408,54 @@ describe("TikWM failures", () => {
     const res = await identify({ url }, ip);
     expect(res.status).toBe(422);
     expect(await res.json()).toMatchObject({ success: false, reason: "TikWM code -1: Free Api Limit: 1 request/second." });
+  });
+});
+
+describe("browser-fetched post (TikWM blocks the server)", () => {
+  const prefetched = {
+    id: "7679514681223957791",
+    title: "cure for depression #akamegakill",
+    cover: "https://p16-sign-va.tiktokcdn.com/obj/cover.jpg",
+    origin_cover: null,
+    play: null,
+    duration: 45,
+    comments: [{ id: "1", text: "name: Akame ga Kill", likes: 30, replyCount: 0 }],
+  };
+
+  it("uses the browser's data when the server's TikWM call is refused, and does not cache it", async () => {
+    const { url, ip } = nextIds();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.mocked(fetchTikTokVideo).mockRejectedValue(new Error("TikWM HTTP 403"));
+    ani.page = [AKAME_MEDIA];
+
+    const first = await (await identify({ url, prefetched }, ip)).json();
+    expect(first.results[0]).toMatchObject({ malId: 22199, suggestedBy: "hashtag" });
+
+    await identify({ url, prefetched }, "192.0.2.201");
+    expect(fetchTikTokVideo).toHaveBeenCalledTimes(2); // not served from cache
+  });
+
+  it("prefers the server's own TikWM data when it works", async () => {
+    const { url, ip } = nextIds();
+    vi.mocked(fetchTikTokVideo).mockResolvedValue(video({ title: "no hashtags here" }));
+    ani.page = [AKAME_MEDIA];
+    const data = await (await identify({ url, prefetched }, ip)).json();
+    expect(data.results).toEqual([]); // the browser's "#akamegakill" was not used
+  });
+
+  it("with no video frames, checks and asks the AI with the cover image", async () => {
+    const { url, ip } = nextIds();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.mocked(fetchTikTokVideo).mockRejectedValue(new Error("TikWM HTTP 403"));
+    vi.mocked(extractFrames).mockResolvedValue([]);
+    const noTags = { ...prefetched, title: "what anime is this", comments: [] };
+
+    await identify({ url, prefetched: noTags }, ip);
+
+    expect(searchByBuffer).toHaveBeenCalledTimes(1); // the cover
+    const aiImages = vi.mocked(identifyAnimeFromImages).mock.calls[0]?.[0];
+    expect(aiImages).toHaveLength(1);
+    expect(aiImages?.[0]).toMatch(/^data:image\/jpeg;base64,/);
   });
 });
 

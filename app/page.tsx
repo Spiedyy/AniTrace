@@ -25,6 +25,7 @@ import {
   startStageProgress,
 } from "@/lib/search-progress";
 import { identifyWithProgress } from "@/lib/identify-client";
+import { prefetchTikTokPost } from "@/lib/tikwm-browser";
 import { useMalLogin, storePendingSave, takePendingSave, type PendingSave } from "@/lib/use-mal-login";
 import type { AnimeResult } from "@/types";
 
@@ -126,6 +127,16 @@ export default function Home() {
     try {
       const body: Record<string, unknown> = { url: searchUrl };
       if (excludeIds.length > 0) body.excludeMalIds = excludeIds;
+
+      // TikWM refuses our server but not the user's browser: fetch the post here
+      // and send it along. The server prefers its own fetch and validates ours.
+      progressCtl.setStage({ type: "stage", stage: "download" });
+      const prefetched = await prefetchTikTokPost(searchUrl);
+      if (searchId !== activeSearchIdRef.current) {
+        stopProgress();
+        return;
+      }
+      if (prefetched) body.prefetched = prefetched;
 
       // Streams real stages ("Checking suggestions against the video…") until the result.
       const { data } = await identifyWithProgress(body, (e) => {

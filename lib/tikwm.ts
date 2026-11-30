@@ -58,23 +58,35 @@ export async function fetchTikTokVideo(tiktokUrl: string): Promise<TikWMData> {
     throw new Error(`TikWM code ${data.code}: ${String(data.msg ?? "API error").slice(0, 120)}`);
   }
 
-  const slideImages: string[] | null =
-    Array.isArray(data.data.images) && data.data.images.length > 0
-      ? data.data.images
-      : null;
+  return toTikWMData(data.data);
+}
 
-  const videoId: string = data.data.id ?? "";
+/** The fields we use from TikWM's `data` object (also sent by the browser, see PrefetchedPost). */
+export interface TikWMRaw {
+  id?: string;
+  play?: string | null;
+  hdplay?: string | null;
+  wmplay?: string | null;
+  cover?: string | null;
+  origin_cover?: string | null;
+  images?: string[] | null;
+  duration?: number;
+  title?: string;
+}
 
+export function toTikWMData(raw: TikWMRaw): TikWMData {
+  const slideImages = Array.isArray(raw.images) && raw.images.length > 0 ? raw.images : null;
+  const videoId = raw.id ?? "";
   return {
-    videoUrl: data.data.play,
-    hdVideoUrl: data.data.hdplay ?? null,
-    wmVideoUrl: data.data.wmplay ?? null,
+    videoUrl: raw.play ?? "",
+    hdVideoUrl: raw.hdplay ?? null,
+    wmVideoUrl: raw.wmplay ?? null,
     // Stable proxy URL through tikwm.com — bypasses TikTok CDN IP restrictions
-    tikwmProxyUrl: `https://www.tikwm.com/video/media/play/${videoId}.mp4`,
-    coverUrl: data.data.cover,
-    originCoverUrl: data.data.origin_cover ?? null,
+    tikwmProxyUrl: videoId ? `https://www.tikwm.com/video/media/play/${videoId}.mp4` : "",
+    coverUrl: raw.cover ?? "",
+    originCoverUrl: raw.origin_cover ?? null,
     images: slideImages,
-    duration: data.data.duration || 15,
-    title: data.data.title || "",
+    duration: raw.duration || 15,
+    title: raw.title || "",
   };
 }

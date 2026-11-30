@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
-import { fetchTikTokVideo, type TikWMData } from "@/lib/tikwm";
+import { fetchTikTokVideo, toTikWMData, type TikWMData } from "@/lib/tikwm";
+import type { PrefetchedPost } from "@/lib/tikwm-browser";
 import { searchByBuffer } from "@/lib/tracemoe";
 import { bytesFromDataUrl, isValidSearchImage } from "@/lib/image-bytes";
 import { getMediaByIds } from "@/lib/anilist";
@@ -9,6 +10,7 @@ import {
   fetchComments,
   extractNameCandidates, extractCandidatesFromComments,
   collectReplyCandidates,
+  type TikComment,
   type TikCommentCandidate,
 } from "@/lib/tiktok-comments";
 import { extractTitleCandidates } from "@/lib/title-parser";
@@ -86,7 +88,7 @@ const identifyCache = new TtlCache<IdentifyResponse>(300, 60 * 60_000);
 export async function POST(request: NextRequest): Promise<Response> {
   const parsed = await parseIdentifyRequest(request);
   if (parsed instanceof Response) return parsed;
-  const { url, excludeMalIds } = parsed;
+  const { url, excludeMalIds, prefetched } = parsed;
 
   // Cache first: a hit is free, so it doesn't count against rate limits.
   const cacheKey = identifyCacheKey(url, excludeMalIds);
@@ -122,9 +124,16 @@ export async function POST(request: NextRequest): Promise<Response> {
 
   const run = async (onStage?: (e: StageEvent) => void) => {
     try {
-      const outcome = await runIdentify(url, excludeMalIds, request.signal, onStage);
-      // Only cache real answers — never transient failures or empty results.
-      if (outcome.status === 200 && outcome.data.success && outcome.data.results.length > 0) {
+      const outcome = await runIdentify(url, excludeMalIds, request.signal, onStage, prefetched);
+      // Only cache real answers — never transient failures or empty results, and
+      // never answers built from browser-sent data (it could be forged and would
+      // then be served to everyone sharing that TikTok link).
+      if (
+        outcome.status === 200 &&
+        outcome.data.success &&
+        outcome.data.results.length > 0 &&
+        !outcome.fromBrowserData
+      ) {
         const { debugImages: _omit, ...cacheable } = outcome.data;
         void _omit;
         identifyCache.set(cacheKey, cacheable);
@@ -180,7 +189,7 @@ function streamIdentify(
   });
 }
 
-type IdentifyOutcome = { status: number; data: IdentifyResponse };
+type IdentifyOutcome = { status: number; data: IdentifyResponse; fromBrowserData?: boolean };
 
 /** Shared per-request state. */
 interface IdentifyContext {
@@ -206,7 +215,8 @@ async function runIdentify(
   tiktokUrl: string,
   excludeMalIds: number[],
   signal?: AbortSignal,
-  onStage?: (e: StageEvent) => void
+  onStage?: (e: StageEvent) => void,
+  prefetched?: PrefetchedPost
 ): Promise<IdentifyOutcome> {
   const stage = (s: IdentifyStage, detail?: { current: number; total: number }) =>
     onStage?.({ type: "stage", stage: s, ...detail });
@@ -219,6 +229,7 @@ async function runIdentify(
 
   try {
     let video: TikWMData;
+    let fromBrowserData = false;
     stage("download");
     try {
       video = await fetchTikTokVideo(tiktokUrl.trim());
@@ -227,15 +238,22 @@ async function runIdentify(
       // a private video from TikWM refusing this server (rate limit, IP block).
       const reason = (err instanceof Error ? err.message : String(err)).slice(0, 200);
       console.warn("[identify] TikWM failed:", reason);
-      return {
-        status: 422,
-        data: {
-          success: false,
-          results: [],
-          error: "Could not download TikTok video. The video may be private or the URL is invalid.",
-          reason,
-        },
-      };
+      if (!prefetched) {
+        return {
+          status: 422,
+          data: {
+            success: false,
+            results: [],
+            error: "Could not download TikTok video. The video may be private or the URL is invalid.",
+            reason,
+          },
+        };
+      }
+      // TikWM blocks Render (403) but not users' browsers: use the post the page
+      // fetched itself. Validated in parsePrefetched (media URLs on TikTok/TikWM hosts only).
+      video = toTikWMData(prefetched);
+      fromBrowserData = true;
+      console.log(`[identify] Using browser-fetched post (${prefetched.comments.length} comment(s))`);
     }
 
     const hashtags = extractHashtags(video.title);
@@ -254,7 +272,9 @@ async function runIdentify(
       captionCandidates,
       // "Not this anime" feedback makes these invisible to the whole pipeline.
       excluded: new Set<number>(excludeMalIds),
-      commentsPromise: loadCommentCandidates(tiktokUrl.trim()),
+      commentsPromise: fromBrowserData
+        ? Promise.resolve(commentCandidatesFrom(prefetched!.comments))
+        : loadCommentCandidates(tiktokUrl.trim()),
       hasTime,
       startedAt,
       debugImages: [],
@@ -272,6 +292,7 @@ async function runIdentify(
     stage("done");
     const devExtra = IS_DEV ? { debugImages: ctx.debugImages } : {};
     return {
+      fromBrowserData,
       status: 200,
       data: {
         success: true,
@@ -287,6 +308,18 @@ async function runIdentify(
       data: { success: false, results: [], error: "An unexpected error occurred. Please try again." },
     };
   }
+}
+
+/** Candidates from comments the browser sent (no reply threads: one TikWM call per thread). */
+function commentCandidatesFrom(comments: TikComment[]): TikCommentCandidate[] {
+  const seen = new Set<string>();
+  const merged: TikCommentCandidate[] = [];
+  for (const c of [...extractNameCandidates(comments), ...extractCandidatesFromComments(comments)]) {
+    const key = c.text.toLowerCase();
+    if (!seen.has(key)) { seen.add(key); merged.push(c); }
+  }
+  console.log(`[identify] Comment candidates: ${merged.length} (from ${comments.length} browser-sent comments)`);
+  return merged;
 }
 
 /** Comment-based title suggestions (name/sauce answers, replies, popular comments). */
@@ -385,7 +418,24 @@ async function identifyVideo(ctx: IdentifyContext): Promise<RankedEntry[]> {
   if (IS_DEV) ctx.debugImages.push(...frames.map((f) => f.base64));
 
   const entries: RankedEntry[] = [];
-  const verifyFrames = pickVerifyFrames(frames);
+
+  // No video frames (e.g. the server can't download the video): the cover image
+  // stands in for them — for checking suggestions, the open search and the AI.
+  let cover: Awaited<ReturnType<typeof fetchImage>> = null;
+  if (frames.length === 0) {
+    for (const [label, url] of [["origin cover", video.originCoverUrl], ["cover", video.coverUrl]] as const) {
+      if (!url || !hasTime()) continue;
+      cover = await fetchImage(url, label);
+      if (cover) break;
+    }
+    if (cover && IS_DEV) ctx.debugImages.push(cover.dataUrl);
+    console.log(`[identify] No video frames — using the cover image: ${cover ? "yes" : "unavailable"}`);
+  }
+  const verifyFrames = frames.length > 0
+    ? pickVerifyFrames(frames)
+    : cover
+      ? [{ bytes: cover.bytes, timestampSec: 0, variant: "cover" }]
+      : [];
   let searchesLeft = MAX_TRACE_MOE_SEARCHES;
   let quotaDepleted = false;
   /** Candidates whose restricted search found the anime but it didn't look like the video. */
@@ -474,13 +524,15 @@ async function identifyVideo(ctx: IdentifyContext): Promise<RankedEntry[]> {
   }
 
   // No frames at all (download failed) → search the cover image.
-  if (frames.length === 0 && !quotaDepleted) {
+  if (frames.length === 0 && cover && !quotaDepleted && searchesLeft > 0 && hasTime()) {
     coverOnly = true;
-    for (const [label, url] of [["origin cover", video.originCoverUrl], ["cover", video.coverUrl]] as const) {
-      if (!url || !hasTime()) continue;
-      const res = await searchImageUrl(url, label, ctx);
-      for (const r of res) tagged.push({ result: r, frame: -1 });
-      if (res.length > 0) break;
+    searchesLeft--;
+    try {
+      const res = await searchByBuffer(cover.bytes, cover.mimeType);
+      console.log("[identify] (cover) trace.moe results:", res.result?.length ?? 0);
+      for (const r of res.result ?? []) tagged.push({ result: r, frame: -1 });
+    } catch (err) {
+      console.warn("[identify] (cover) search failed:", err instanceof Error ? err.message : err);
     }
   }
 
@@ -514,7 +566,7 @@ async function identifyVideo(ctx: IdentifyContext): Promise<RankedEntry[]> {
   const creatorSuggestion = resolved.some(
     (r) => (r.candidate.source === "hashtag" || r.candidate.source === "caption") && !contradicted.has(r.media.id)
   );
-  const aiFrames = framesForAiIdentification(frames, 8);
+  const aiFrames = frames.length > 0 ? framesForAiIdentification(frames, 8) : cover ? [cover.dataUrl] : [];
   if (!confirmed && !creatorSuggestion && aiFrames.length > 0 && hasTime(7_000)) {
     ctx.stage("ai");
     const aiEntry = await identifyWithAi(ctx, aiFrames, verify);
@@ -577,21 +629,6 @@ async function identifyWithAi(
   } catch (err) {
     console.warn("[identify] AI identification error:", err);
     return null;
-  }
-}
-
-/** Fetch a remote image (cover/slide) and search it on trace.moe. */
-async function searchImageUrl(url: string, label: string, ctx: IdentifyContext): Promise<TraceMoeResult[]> {
-  const image = await fetchImage(url, label);
-  if (!image) return [];
-  if (IS_DEV) ctx.debugImages.push(image.dataUrl);
-  try {
-    const res = await searchByBuffer(image.bytes, image.mimeType);
-    console.log(`[identify] (${label}) trace.moe results:`, res.result?.length ?? 0);
-    return res.result ?? [];
-  } catch (err) {
-    console.warn(`[identify] Search failed (${label}):`, err instanceof Error ? err.message : err);
-    return [];
   }
 }
 

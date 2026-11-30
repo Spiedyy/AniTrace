@@ -16,7 +16,8 @@ const csp = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob: https:",
   "font-src 'self'",
-  `connect-src 'self'${isDev ? " ws: wss:" : ""}`,
+  // tikwm.com: the page fetches the TikTok post itself (TikWM blocks Render's IPs).
+  `connect-src 'self' https://www.tikwm.com${isDev ? " ws: wss:" : ""}`,
   "frame-ancestors 'none'",
   "base-uri 'self'",
   "form-action 'self' https://myanimelist.net",
