@@ -65,6 +65,26 @@ describe("anilist client", () => {
     vi.useRealTimers();
   });
 
+  it("charges the local limiter one point per search, not per request", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const { variables } = JSON.parse(String(init?.body));
+      const data: Record<string, unknown> = {};
+      Object.keys(variables).forEach((_, i) => (data[`t${i}`] = { media: [] }));
+      return new Response(JSON.stringify({ data }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    // 28 points per minute: a 20-search batch fits, a second one must wait (> 6 s → skipped).
+    const terms = (p: string) => Array.from({ length: 20 }, (_, i) => ({ search: `${p}${i}`, perPage: 5 }));
+    await searchMediaBatch(terms("a"));
+    const second = searchMediaBatch(terms("b"));
+    await vi.advanceTimersByTimeAsync(7_000);
+    expect(await second).toEqual(Array(20).fill(null));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+  });
+
   it("looks up several trace.moe AniList ids in one request", async () => {
     const fetchMock = vi.fn(async () =>
       new Response(JSON.stringify({ data: { Page: { media: [media(5, "a"), media(9, "b")] } } }), { status: 200 })

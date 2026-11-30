@@ -4,10 +4,12 @@ const ANILIST_GRAPHQL_URL = "https://graphql.anilist.co";
 /** Per-request limit so a slow AniList can't eat the identify deadline. */
 const ANILIST_TIMEOUT_MS = 4_000;
 /**
- * AniList allows ~30 requests/minute per IP (it was 90 before their "degraded"
- * mode). Stay under it; batch searches so one identify needs 1–3 requests.
+ * AniList allows ~30 points/minute per IP (it was 90 before their "degraded"
+ * mode) and charges one point per top-level query — a batched request with
+ * 8 aliased searches costs 8 (measured via X-RateLimit-Remaining). Batching
+ * saves round trips, not budget, so the limiter counts searches.
  */
-const MAX_REQUESTS_PER_MINUTE = Number(process.env.ANILIST_PER_MINUTE) || 25;
+const MAX_SEARCHES_PER_MINUTE = Number(process.env.ANILIST_PER_MINUTE) || 28;
 /** Wait at most this long for a free slot; otherwise give up (caller degrades). */
 const MAX_WAIT_MS = 6_000;
 
@@ -53,19 +55,22 @@ const MEDIA_FIELDS = `
 
 // ── Rate limiting ───────────────────────────────────────────────────────────
 
+/** One timestamp per search point spent in the last minute. */
 const sentAt: number[] = [];
 
-/** Sliding-window limiter shared by every request in this process. */
-async function acquireSlot(): Promise<boolean> {
+/** Sliding-window limiter shared by every request in this process; `cost` = searches in the request. */
+async function acquireSlot(cost = 1): Promise<boolean> {
+  const need = Math.min(Math.max(cost, 1), MAX_SEARCHES_PER_MINUTE);
   const deadline = Date.now() + MAX_WAIT_MS;
   for (;;) {
     const now = Date.now();
     while (sentAt.length && now - sentAt[0] >= 60_000) sentAt.shift();
-    if (sentAt.length < MAX_REQUESTS_PER_MINUTE) {
-      sentAt.push(now);
+    if (sentAt.length + need <= MAX_SEARCHES_PER_MINUTE) {
+      for (let i = 0; i < need; i++) sentAt.push(now);
       return true;
     }
-    const waitMs = sentAt[0] + 60_000 - now;
+    // Wait until enough of the oldest points have left the window.
+    const waitMs = sentAt[sentAt.length + need - MAX_SEARCHES_PER_MINUTE - 1] + 60_000 - now;
     if (now + waitMs > deadline) {
       console.warn("[anilist] local rate limit reached — skipping lookup");
       return false;
@@ -87,8 +92,14 @@ export function resetAniListState() {
   sentAt.length = 0;
 }
 
-async function anilistQuery<T>(query: string, variables: Record<string, unknown>, retry = true): Promise<T | null> {
-  if (!(await acquireSlot())) return null;
+/** @param cost - rate-limit points this request spends (one per top-level query). */
+async function anilistQuery<T>(
+  query: string,
+  variables: Record<string, unknown>,
+  cost = 1,
+  retry = true
+): Promise<T | null> {
+  if (!(await acquireSlot(cost))) return null;
   try {
     const response = await fetch(ANILIST_GRAPHQL_URL, {
       method: "POST",
@@ -104,7 +115,7 @@ async function anilistQuery<T>(query: string, variables: Record<string, unknown>
         console.warn(`[anilist] rate limited (429)${willRetry ? " — retrying" : ""}`);
         if (willRetry) {
           await new Promise((r) => setTimeout(r, retryAfterS * 1000));
-          return anilistQuery<T>(query, variables, false);
+          return anilistQuery<T>(query, variables, cost, false);
         }
       }
       return null;
@@ -126,7 +137,8 @@ export interface SearchTerm {
 const termKey = (t: SearchTerm) => `${t.perPage}|${t.search.toLowerCase()}`;
 
 /**
- * Run many searches in ONE AniList request (GraphQL aliases). Returns results
+ * Run many searches in ONE AniList request (GraphQL aliases). Saves round
+ * trips, not rate-limit points: each uncached search costs one. Returns results
  * in the same order as `terms`; a failed lookup yields `null` for that term.
  */
 export async function searchMediaBatch(terms: SearchTerm[]): Promise<(AniListMedia[] | null)[]> {
@@ -145,7 +157,8 @@ export async function searchMediaBatch(terms: SearchTerm[]): Promise<(AniListMed
     });
     const data = await anilistQuery<Record<string, { media: AniListMedia[] } | null>>(
       `query (${decl.join(", ")}) { ${parts.join("\n")} }`,
-      variables
+      variables,
+      missing.length
     );
     if (data) {
       missing.forEach((key, i) => {

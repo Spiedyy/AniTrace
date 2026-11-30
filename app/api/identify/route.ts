@@ -438,8 +438,18 @@ async function identifyVideo(ctx: IdentifyContext): Promise<RankedEntry[]> {
   // Step 5 — unconfirmed text suggestions, ranked below confirmed matches, no % badge.
   // Contradicted ones (trace.moe knows the anime, but the video doesn't look like it)
   // are dropped: that is how "romance" → "Romance" style junk got shown before.
+  // Only the first hashtag suggestion (longest tag = usually the title) goes in the
+  // normal list; further ones are often character names that happen to match an
+  // obscure anime ("#miyuki" → "Miyuki") and are shown only when nothing else is.
+  let hashtagSuggestionShown = false;
   for (const rc of resolved) {
-    if (!contradicted.has(rc.media.id)) entries.push(unverifiedEntry(rc));
+    if (contradicted.has(rc.media.id)) continue;
+    const entry = unverifiedEntry(rc);
+    if (rc.candidate.source === "hashtag") {
+      if (hashtagSuggestionShown) entry.tier = 3;
+      hashtagSuggestionShown = true;
+    }
+    entries.push(entry);
   }
   return entries;
 }

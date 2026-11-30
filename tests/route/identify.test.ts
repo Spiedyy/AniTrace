@@ -228,6 +228,19 @@ describe("text proposes, video confirms", () => {
     expect(data.results[0]).toMatchObject({ malId: 22199, similarity: null, matchSource: "text", suggestedBy: "hashtag" });
   });
 
+  it("shows only the first unconfirmed hashtag suggestion when something else exists", async () => {
+    const { url, ip } = nextIds();
+    vi.mocked(fetchTikTokVideo).mockResolvedValue(video({ title: "x #akamegakillx #miyukix" }));
+    vi.mocked(extractFrames).mockResolvedValue([frame(5)]);
+    const MIYUKI = { ...ROMANCE_MEDIA, id: 1, idMal: 2, title: { romaji: "Miyukix", english: null, native: "" } };
+    const AKAME_X = { ...AKAME_MEDIA, synonyms: ["Akame ga Kill X"] };
+    // both tags resolve (raw search), neither can be checked against the video
+    ani.page = [AKAME_X, MIYUKI];
+
+    const data = await (await identify({ url }, ip)).json();
+    expect(data.results.map((r: { malId: number }) => r.malId)).toEqual([22199]);
+  });
+
   it("drops a comment suggestion the video contradicts (the 'romance' → Romance case)", async () => {
     const { url, ip } = nextIds();
     vi.mocked(fetchTikTokVideo).mockResolvedValue(video());

@@ -22,6 +22,27 @@ export interface TextCandidate {
 const MIN_TAG_LENGTH = 5;
 const MAX_TAG_LENGTH = 50;
 
+/**
+ * Genre, studio and platform hashtags: never a title, but AniList has anime
+ * literally called "Romance" or "Shounen", so they must not become suggestions.
+ */
+export const NON_TITLE_TAGS = new Set([
+  // genres / demographics
+  "romance", "shounen", "shonen", "shoujo", "shojo", "seinen", "josei", "isekai", "action",
+  "comedy", "fantasy", "horror", "mecha", "sports", "slice", "sliceoflife", "drama", "mystery",
+  "thriller", "psychological", "harem", "ecchi", "magic", "school", "supernatural", "music",
+  "romcom", "yaoi", "yuri", "shoujoai", "shounenai", "boyslove", "girlslove",
+  // studios / platforms
+  "mappa", "ufotable", "toei", "toeianimation", "kyoani", "kyotoanimation", "madhouse",
+  "witstudio", "trigger", "bones", "cloverworks", "a1pictures", "production", "crunchyroll",
+  "netflix", "hidive", "funimation", "animeplus",
+  // tiktok / format noise
+  "newanime", "animes", "animefyp", "animeedits", "animeclips", "animescenes", "animeboy",
+  "animegirl", "animefan", "animefans", "animeworld", "animerecommendations",
+  "animesuggestions", "manhwa", "webtoon", "manhua", "donghua", "chineseanime", "peak",
+  "blowthisup", "xyzabc", "relatable", "characters", "entertainment",
+]);
+
 /** "#tensuraedit" → "tensura", "#kaguyasamaamv" → "kaguyasama". */
 export function normalizeHashtag(tag: string): string {
   const t = tag.toLowerCase();
@@ -64,7 +85,7 @@ export function buildTextCandidates(input: {
 
   // Longer hashtags first: short ones are usually character names ("rimuru").
   const tags = [...new Set([...input.hashtags].map(normalizeHashtag))]
-    .filter((t) => !GENERIC_TAGS.has(t) && t.length >= MIN_TAG_LENGTH && t.length <= MAX_TAG_LENGTH)
+    .filter((t) => !GENERIC_TAGS.has(t) && !NON_TITLE_TAGS.has(t) && t.length >= MIN_TAG_LENGTH && t.length <= MAX_TAG_LENGTH)
     .sort((a, b) => b.length - a.length)
     .slice(0, CANDIDATE_LIMITS.hashtags);
   for (const tag of tags) add({ text: tag, hashtag: tag, source: "hashtag", priority: 0 });

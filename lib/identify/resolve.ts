@@ -79,17 +79,6 @@ function bestHashtagMatch(tag: string, list: AniListMedia[], excluded: Set<numbe
   return best?.media ?? null;
 }
 
-/** Search terms for one candidate, in the order they are tried. */
-function termsFor(candidate: TextCandidate): SearchTerm[] {
-  if (candidate.hashtag) {
-    return [
-      { search: candidate.hashtag, perPage: 10 },
-      ...hashtagPrefixes(candidate.hashtag).map((p) => ({ search: p, perPage: 20 })),
-    ];
-  }
-  return [{ search: candidate.text, perPage: 1 }];
-}
-
 function titleMatch(text: string, page: AniListMedia[] | null, excluded: Set<number>): ResolvedMedia | null {
   const media = page?.[0];
   if (!isUsable(media) || excluded.has(media.idMal)) return null;
@@ -101,43 +90,56 @@ function titleMatch(text: string, page: AniListMedia[] | null, excluded: Set<num
   return overlaps ? media : null;
 }
 
-function pickMatch(candidate: TextCandidate, pages: (AniListMedia[] | null)[], excluded: Set<number>): ResolvedMedia | null {
-  if (!candidate.hashtag) return titleMatch(candidate.text, pages[0], excluded);
-  // Hashtags are written without spaces, which AniList search can't match
-  // ("ousamagame" → nothing, "ousama" → King's Game): try the raw tag, then
-  // first-word prefixes, keeping a result whose compact title matches the tag.
-  for (const page of pages) {
-    const media = bestHashtagMatch(candidate.hashtag, page ?? [], excluded);
-    if (media) return media;
-  }
-  return null;
-}
+/** Hashtags that get first-word guesses when the raw tag finds nothing (each guess round costs 1 point per tag). */
+export const MAX_PREFIX_HASHTAGS = 2;
 
 /**
- * Resolve all candidates with ONE AniList request (batched searches — AniList
- * allows only ~30 requests/minute). Keeps priority order, drops duplicate anime.
+ * Resolve candidates with as few AniList searches as possible (AniList allows
+ * ~30 searches/minute per IP, even when batched):
+ *   round 0 — every raw hashtag and every title, in one batched request;
+ *   rounds 1–3 — for up to two hashtags that are still unmatched, one
+ *   first-word guess each ("ousamagame" → "ousama", then "ousam", "ousa").
+ * Hashtags are written without spaces, which AniList search can't match, so a
+ * page result counts only when its compact title matches the tag.
+ * Keeps priority order and drops duplicate anime.
  */
 export async function resolveCandidates(
   candidates: TextCandidate[],
   excluded: Set<number>
 ): Promise<ResolvedCandidate[]> {
   if (candidates.length === 0) return [];
-  const termLists = candidates.map(termsFor);
-  let pages: (AniListMedia[] | null)[];
-  try {
-    pages = await searchMediaBatch(termLists.flat());
-  } catch {
-    return [];
-  }
-  const resolved: ResolvedCandidate[] = [];
-  let offset = 0;
-  candidates.forEach((candidate, i) => {
-    const slice = pages.slice(offset, offset + termLists[i].length);
-    offset += termLists[i].length;
-    const media = pickMatch(candidate, slice, excluded);
-    if (media) resolved.push({ candidate, media });
+  const found = new Map<TextCandidate, ResolvedMedia>();
+  const search = (terms: SearchTerm[]) =>
+    searchMediaBatch(terms).catch(() => terms.map((): AniListMedia[] | null => null));
+
+  const pages = await search(
+    candidates.map((c) => (c.hashtag ? { search: c.hashtag, perPage: 10 } : { search: c.text, perPage: 1 }))
+  );
+  candidates.forEach((c, i) => {
+    const media = c.hashtag
+      ? bestHashtagMatch(c.hashtag, pages[i] ?? [], excluded)
+      : titleMatch(c.text, pages[i], excluded);
+    if (media) found.set(c, media);
   });
-  resolved.sort((a, b) => a.candidate.priority - b.candidate.priority);
+
+  const guessable = candidates.filter((c) => c.hashtag && !found.has(c)).slice(0, MAX_PREFIX_HASHTAGS);
+  for (let round = 0; round < 3; round++) {
+    const pending = guessable
+      .filter((c) => !found.has(c))
+      .map((c) => ({ c, prefix: hashtagPrefixes(c.hashtag!)[round] }))
+      .filter((x): x is { c: TextCandidate; prefix: string } => !!x.prefix);
+    if (pending.length === 0) break;
+    const guessPages = await search(pending.map((x) => ({ search: x.prefix, perPage: 20 })));
+    pending.forEach((x, i) => {
+      const media = bestHashtagMatch(x.c.hashtag!, guessPages[i] ?? [], excluded);
+      if (media) found.set(x.c, media);
+    });
+  }
+
+  const resolved = candidates
+    .filter((c) => found.has(c))
+    .map((c) => ({ candidate: c, media: found.get(c)! }))
+    .sort((a, b) => a.candidate.priority - b.candidate.priority);
   const seen = new Set<number>();
   return resolved.filter((r) => (seen.has(r.media.id) ? false : (seen.add(r.media.id), true)));
 }

@@ -67,6 +67,15 @@ describe("candidates", () => {
     ]);
   });
 
+  it("never uses genre, studio or format hashtags as titles", () => {
+    const list = buildTextCandidates({
+      hashtags: ["beatandmotion", "shounen", "romance", "mappa", "newanime"],
+      captionCandidates: [],
+      comments: [],
+    });
+    expect(list.map((c) => c.text)).toEqual(["beatandmotion"]);
+  });
+
   it("keeps the title hashtag even when longer character-name tags exist", () => {
     const list = buildTextCandidates({
       hashtags: ["kaguyasama", "shiroganekei", "kei", "miyuki", "shiroganemiyuki"],
@@ -104,7 +113,7 @@ describe("resolve: hashtags", () => {
     expect((await resolveHashtag("kaguyasama", new Set()))?.idMal).toBe(37999);
   });
 
-  it("sends all searches for all candidates in ONE AniList request (~30 requests/min allowed)", async () => {
+  it("searches raw tags and titles first, then guesses prefixes only for unmatched hashtags", async () => {
     ani.pageFor = (term, perPage) =>
       perPage === 1 ? (term === "King's Game" ? [KINGS_GAME] : []) : term === "spare" ? [SPARE_ME, SPARE_ME_3] : [];
     const out = await resolveCandidates(
@@ -115,9 +124,23 @@ describe("resolve: hashtags", () => {
       new Set()
     );
     expect(out.map((r) => r.media.idMal)).toEqual([44406, 36027]);
+    const rounds = vi.mocked(searchMediaBatch).mock.calls.map((c) => c[0].map((t) => t.search));
+    // AniList charges one point per search, batched or not: 4 searches, not 5.
+    expect(rounds).toEqual([["sparemegreatlord", "King's Game"], ["sparem"], ["spare"]]);
+  });
+
+  it("makes no prefix guesses when the raw hashtag already matched", async () => {
+    ani.pageFor = (term) => (term === "kaguyasama" ? [KAGUYA] : []);
+    await resolveCandidates([{ text: "kaguyasama", hashtag: "kaguyasama", source: "hashtag", priority: 0 }], new Set());
     expect(searchMediaBatch).toHaveBeenCalledTimes(1);
-    const terms = vi.mocked(searchMediaBatch).mock.calls[0][0].map((t) => t.search);
-    expect(terms).toEqual(["sparemegreatlord", "sparem", "spare", "spar", "King's Game"]);
+  });
+
+  it("guesses prefixes for at most two unmatched hashtags", async () => {
+    const tags = ["aaaaaaaaaa", "bbbbbbbbbb", "cccccccccc"];
+    await resolveCandidates(tags.map((t) => ({ text: t, hashtag: t, source: "hashtag" as const, priority: 0 })), new Set());
+    const searches = vi.mocked(searchMediaBatch).mock.calls.flatMap((c) => c[0].map((t) => t.search));
+    expect(searches.filter((s) => s.startsWith("c"))).toEqual(["cccccccccc"]); // raw only
+    expect(searches).toHaveLength(3 + 2 * 3);
   });
 
   it("skips excluded and adult entries", async () => {
