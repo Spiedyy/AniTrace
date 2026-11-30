@@ -7,6 +7,8 @@ interface ResultCardProps {
   anime: AnimeResult;
   isLoggedIn: boolean;
   onAddToList: (malId: number, title: string) => void;
+  /** Logged out: log in, then save this anime (call synchronously in the click). */
+  onLoginToSave: (malId: number, title: string) => void;
   watchlistActionState?: "idle" | "saving" | "added" | "already_completed";
   onMarkIncorrect: (malId: number) => void;
   expanded: boolean;
@@ -104,6 +106,7 @@ export default function ResultCard({
   anime,
   isLoggedIn,
   onAddToList,
+  onLoginToSave,
   watchlistActionState = "idle",
   onMarkIncorrect,
   expanded,
@@ -122,7 +125,9 @@ export default function ResultCard({
       ? "Added to plan to watch"
       : watchlistActionState === "already_completed"
       ? "Already completed"
-      : "Add to plan to watch";
+      : isLoggedIn
+      ? "Add to plan to watch"
+      : "Log in to save";
 
   return (
     <motion.div
@@ -269,6 +274,50 @@ export default function ResultCard({
               <Badge key={g}>{g}</Badge>
             ))}
           </div>
+
+          {/* Always visible: saving is the main action after finding the anime. */}
+          <motion.button
+            onClick={(e) => {
+              e.stopPropagation();
+              const title = anime.titleEnglish || anime.title;
+              if (isLoggedIn) onAddToList(anime.malId, title);
+              else onLoginToSave(anime.malId, title);
+            }}
+            disabled={isActionDisabled}
+            whileHover={isActionDisabled ? {} : { scale: 1.02 }}
+            whileTap={isActionDisabled ? {} : { scale: 0.97 }}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "6px",
+              marginTop: "10px",
+              padding: "7px 14px",
+              borderRadius: "10px",
+              background: isActionDisabled
+                ? "var(--color-background-secondary)"
+                : "linear-gradient(90deg, #6366f1, #a855f7)",
+              color: isActionDisabled ? "var(--color-text-secondary)" : "#fff",
+              fontSize: "13px",
+              fontWeight: 500,
+              border: "none",
+              cursor: isActionDisabled ? "default" : "pointer",
+            }}
+          >
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M19 21l-7-5-7 5V5a2 2 0 012-2h10a2 2 0 012 2z" />
+            </svg>
+            {addButtonLabel}
+          </motion.button>
         </div>
       </div>
 
@@ -362,48 +411,6 @@ export default function ResultCard({
                   View on MyAnimeList
                 </motion.a>
 
-                {isLoggedIn && (
-                  <motion.button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onAddToList(anime.malId, anime.titleEnglish || anime.title);
-                    }}
-                    disabled={isActionDisabled}
-                    whileHover={isActionDisabled ? {} : { scale: 1.02 }}
-                    whileTap={isActionDisabled ? {} : { scale: 0.97 }}
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: "6px",
-                      padding: "8px 16px",
-                      borderRadius: "10px",
-                      background: isActionDisabled
-                        ? "var(--color-background-tertiary)"
-                        : "var(--color-background-secondary)",
-                      color: isActionDisabled
-                        ? "var(--color-text-tertiary)"
-                        : "var(--color-text-primary)",
-                      fontSize: "13px",
-                      fontWeight: 500,
-                      border: "1px solid var(--color-border-tertiary)",
-                      cursor: isActionDisabled ? "not-allowed" : "pointer",
-                    }}
-                  >
-                    <svg
-                      width="14"
-                      height="14"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    >
-                      <path d="M19 21l-7-5-7 5V5a2 2 0 012-2h10a2 2 0 012 2z" />
-                    </svg>
-                    {addButtonLabel}
-                  </motion.button>
-                )}
 
                 {anime.trailerUrl && (
                   <motion.a

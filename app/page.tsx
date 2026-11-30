@@ -24,6 +24,7 @@ import {
   startStageProgress,
 } from "@/lib/search-progress";
 import { identifyWithProgress } from "@/lib/identify-client";
+import { useMalLogin, storePendingSave, takePendingSave, type PendingSave } from "@/lib/use-mal-login";
 import type { AnimeResult } from "@/types";
 
 type Phase = "idle" | "searching" | "results" | "error";
@@ -50,6 +51,10 @@ export default function Home() {
   const tabIdRef = useRef(crypto.randomUUID());
   const interruptedSearchRef = useRef<InterruptedSearch | null>(null);
   const [shareHandoff, setShareHandoff] = useState(false);
+  /** "Log in to save": the anime to save once the MAL login finishes. */
+  const pendingSaveRef = useRef<PendingSave | null>(null);
+  /** Set when MAL sent us back here (redirect login) — a pending save may be waiting. */
+  const [returnedFromLogin, setReturnedFromLogin] = useState(false);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -66,6 +71,7 @@ export default function Home() {
     const params = new URLSearchParams(window.location.search);
     if (params.get("login") === "success") {
       setIsLoggedIn(true);
+      setReturnedFromLogin(true);
       showToast("Connected to MyAnimeList!");
       window.history.replaceState({}, "", "/");
     } else if (params.get("error")) {
@@ -291,6 +297,34 @@ export default function Home() {
     [showToast, watchlistStateByMalId]
   );
 
+  const onLoginSuccess = useCallback(() => {
+    setIsLoggedIn(true);
+    showToast("Connected to MyAnimeList!");
+    takePendingSave(); // the popup path saves from the ref below
+    const pending = pendingSaveRef.current;
+    pendingSaveRef.current = null;
+    if (pending) void handleAddToList(pending.malId, pending.title);
+  }, [showToast, handleAddToList]);
+
+  const startLogin = useMalLogin(onLoginSuccess);
+
+  const handleLoginToSave = useCallback(
+    (malId: number, title: string) => {
+      pendingSaveRef.current = { malId, title };
+      storePendingSave({ malId, title }); // survives the full-page redirect fallback
+      startLogin();
+    },
+    [startLogin]
+  );
+
+  // Redirect login (popup blocked): finish the save the user asked for before leaving.
+  useEffect(() => {
+    if (!returnedFromLogin) return;
+    setReturnedFromLogin(false);
+    const pending = takePendingSave();
+    if (pending) void handleAddToList(pending.malId, pending.title);
+  }, [returnedFromLogin, handleAddToList]);
+
   return (
     <div
       style={{
@@ -358,10 +392,7 @@ export default function Home() {
       <MalLoginButton
         isLoggedIn={isLoggedIn}
         onLogout={handleLogout}
-        onLoginSuccess={() => {
-          setIsLoggedIn(true);
-          showToast("Connected to MyAnimeList!");
-        }}
+        onLogin={startLogin}
       />
 
       {/* Search input */}
@@ -550,6 +581,7 @@ export default function Home() {
                     anime={anime}
                     isLoggedIn={isLoggedIn}
                     onAddToList={handleAddToList}
+                    onLoginToSave={handleLoginToSave}
                     watchlistActionState={watchlistStateByMalId[anime.malId] ?? "idle"}
                     onMarkIncorrect={handleMarkIncorrect}
                     expanded={expandedMalId === anime.malId}
