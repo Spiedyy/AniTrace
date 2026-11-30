@@ -7,6 +7,7 @@ import ProgressBar from "./components/ProgressBar";
 import ResultCard from "./components/ResultCard";
 import MalLoginButton from "./components/MalLoginButton";
 import Toast, { type ToastAction } from "./components/Toast";
+import ShareFromTikTokTip from "./components/ShareFromTikTokTip";
 import { parseSharedTikTokUrl } from "@/lib/tiktok-url";
 import {
   listenForShareHandoff,
@@ -52,6 +53,8 @@ export default function Home() {
   const tabIdRef = useRef(crypto.randomUUID());
   const interruptedSearchRef = useRef<InterruptedSearch | null>(null);
   const [shareHandoff, setShareHandoff] = useState(false);
+  /** Opened via the iOS Shortcut / Android share: the share setup already works. */
+  const [openedFromShare, setOpenedFromShare] = useState(false);
   /** "Log in to save": the anime to save once the MAL login finishes. */
   const pendingSaveRef = useRef<PendingSave | null>(null);
   /** Set when MAL sent us back here (redirect login) — a pending save may be waiting. */
@@ -212,6 +215,7 @@ export default function Home() {
   const handleIncomingShare = useCallback(
     (shared: string) => {
       shareHandledRef.current = true;
+      setOpenedFromShare(true);
       setShareHandoff(false);
       setUrl(shared);
       setResults([]);
@@ -432,6 +436,8 @@ export default function Home() {
         onSearch={handleSearch}
         isSearching={phase === "searching"}
       />
+
+      {phase === "idle" && <ShareFromTikTokTip openedFromShare={openedFromShare || shareHandoff} />}
 
 
       {shareHandoff && (
