@@ -1,3 +1,4 @@
+import { VERBOSE_LOGS } from "@/lib/log";
 export interface TikComment {
   id: string;
   text: string;
@@ -383,9 +384,8 @@ export async function collectReplyCandidates(
       const found = extractDirectReplyCandidates(replies, isNameQuestion(parent.text));
       if (found.length > 0) {
         console.log(
-          `[comments] Reply answers under "${parent.text.slice(0, 40)}" ` +
-          `(${parent.replyCount} replies):`,
-          found.map((c) => c.text)
+          `[comments] ${found.length} reply answer(s) under a ${parent.replyCount}-reply thread`,
+          VERBOSE_LOGS ? found.map((c) => c.text) : ""
         );
       }
       // Boost likes by parent popularity so viral reply threads sort higher.

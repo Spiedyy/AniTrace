@@ -729,6 +729,8 @@ export default function Home() {
           anime-offline-database
         </a>{" "}
         (<a href="https://opendatacommons.org/licenses/odbl/1-0/" style={{ color: "inherit" }}>ODbL</a>).
+        {" · "}
+        <a href="/privacy" style={{ color: "inherit" }}>Privacy</a>
       </footer>
 
       <Toast message={toast?.message ?? null} action={toast?.action} />

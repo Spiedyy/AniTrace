@@ -149,7 +149,7 @@ export async function identifyAnimeFromImages(
     // Extract JSON from the response (handle potential surrounding whitespace/text)
     const jsonMatch = text.match(/\{[\s\S]*\}/);
     if (!jsonMatch) {
-      console.warn("[ai-identify] No JSON in response:", text.slice(0, 200));
+      console.warn(`[ai-identify] No JSON in response (${text.length} chars)`);
       return null;
     }
 

@@ -47,3 +47,6 @@ next-env.d.ts
 
 # eval run outputs (local)
 /eval/results/
+
+# vitest reporter output (local)
+/.vitest/

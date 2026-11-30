@@ -397,6 +397,30 @@ describe("slideshows (plan item 5)", () => {
   });
 });
 
+describe("privacy (plan item 8)", () => {
+  it("never writes captions or comment text to the server logs", async () => {
+    const { url, ip } = nextIds();
+    const secretCaption = "my private caption about my ex #akamegakill";
+    const secretComment = "name: Akame ga Kill — call me at 0612345678";
+    vi.mocked(fetchTikTokVideo).mockResolvedValue(video({ title: secretCaption }));
+    vi.mocked(fetchComments).mockResolvedValue([{ id: "1", text: secretComment, likes: 50, replyCount: 0 }]);
+    vi.mocked(extractFrames).mockResolvedValue([frame(5)]);
+    ani.page = [AKAME_MEDIA];
+    ani.title = AKAME_MEDIA;
+    const lines: string[] = [];
+    const capture = (...args: unknown[]) => void lines.push(args.map(String).join(" "));
+    vi.spyOn(console, "log").mockImplementation(capture);
+    vi.spyOn(console, "warn").mockImplementation(capture);
+
+    await identify({ url }, ip);
+
+    const all = lines.join("\n");
+    expect(all).not.toContain("my private caption");
+    expect(all).not.toContain("0612345678");
+    expect(all).toMatch(/Caption \[\d+ chars\]/);
+  });
+});
+
 describe("client disconnect", () => {
   it("stops spending trace.moe quota and Claude credit once the request is aborted", async () => {
     const { url, ip } = nextIds();

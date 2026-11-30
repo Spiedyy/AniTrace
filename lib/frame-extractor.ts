@@ -522,7 +522,7 @@ async function extractFramesInner(
     console.log("[frame-extractor] Download failed — trying direct URL extraction");
     for (const url of urlsToTry) {
       if (isAborted() || (deadlineAt != null && Date.now() >= deadlineAt)) break;
-      console.log(`[frame-extractor] Direct URL extraction: ${url.slice(0, 80)}...`);
+      console.log(`[frame-extractor] Direct URL extraction from ${new URL(url).hostname}`);
       const frames = await extractFromSource(url, duration, tmpDir, [], "url", deadlineAt);
       if (frames.length > 0) {
         console.log(`[frame-extractor] Direct URL extraction succeeded: ${frames.length} variants`);

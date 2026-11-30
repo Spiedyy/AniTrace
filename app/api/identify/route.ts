@@ -50,6 +50,7 @@ import {
 import type { SuggestionSource } from "@/types";
 import { rankResults, suggestionTier, type RankedEntry } from "@/lib/identify/rank";
 import { NDJSON, type IdentifyEvent, type IdentifyStage, type StageEvent } from "@/lib/identify/stages";
+import { userText } from "@/lib/log";
 
 export const maxDuration = 60;
 
@@ -235,7 +236,7 @@ async function runIdentify(
     const hashtags = extractHashtags(video.title);
     const isSlideshow = !!video.images?.length;
     const captionCandidates = extractTitleCandidates(video.title);
-    console.log("[identify] TikTok title:", video.title, "| hashtags:", [...hashtags]);
+    console.log(`[identify] Caption ${userText(video.title)} | ${hashtags.size} hashtag(s)`);
     console.log(
       "[identify] TikWM ok — duration:", video.duration,
       "slideshow:", isSlideshow, isSlideshow ? `(${video.images!.length} slides)` : ""
@@ -321,7 +322,7 @@ async function resolveAllCandidates(ctx: IdentifyContext): Promise<ResolvedCandi
     .filter((r) => (seen.has(r.media.id) ? false : (seen.add(r.media.id), true)));
   console.log(
     "[identify] Resolved candidates:",
-    out.map((r) => `${r.candidate.source}:"${r.candidate.text}" → ${r.media.title.english ?? r.media.title.romaji}`)
+    out.map((r) => `${r.candidate.source}:${userText(r.candidate.text)} → ${r.media.title.english ?? r.media.title.romaji}`)
   );
   return out;
 }
@@ -411,7 +412,7 @@ async function identifyVideo(ctx: IdentifyContext): Promise<RankedEntry[]> {
   // Step 1 — text proposes, video confirms.
   if (resolved.length > 0 && verifyFrames.length > 0) ctx.stage("verify");
   for (const rc of resolved.slice(0, MAX_VERIFY_CANDIDATES)) {
-    const outcome = await verify(rc.media, `${rc.candidate.source}:"${rc.candidate.text}"`, rc.candidate.source);
+    const outcome = await verify(rc.media, `${rc.candidate.source}:${userText(rc.candidate.text)}`, rc.candidate.source);
     if (outcome?.verified) {
       entries.push({
         tier: 0,
