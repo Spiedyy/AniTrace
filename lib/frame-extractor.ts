@@ -224,6 +224,7 @@ async function captureFrame(
 ): Promise<boolean> {
   const args = [
     ...(isUrl ? ["-user_agent", UA, "-headers", "Referer: https://www.tiktok.com/\r\n"] : []),
+    ...(IS_CONSTRAINED ? ["-threads", "1"] : []),
     "-ss", seekSec.toFixed(3),
     "-i", source,
     "-vf", vf,
@@ -268,7 +269,74 @@ async function readValidatedFrame(
   return raw;
 }
 
-async function extractVariantsAtTimestamp(
+const jpegQualityFor = (variant: FrameVariant) => (variant === "full" ? 4 : 5);
+
+/**
+ * ffmpeg arguments that decode ONE frame at `seekSec` and write every crop from
+ * it (split filter). Render's fraction of a CPU took ~8 s per ffmpeg run; one
+ * run per crop (15 per video) overran the 35 s frame budget (2026-12-03 logs).
+ */
+export function buildCaptureArgs(
+  source: string,
+  seekSec: number,
+  outputs: { variant: FrameVariant; out: string }[],
+  { isUrl, singleThread }: { isUrl: boolean; singleThread: boolean }
+): string[] {
+  const n = outputs.length;
+  const graph = n === 1
+    ? `[0:v]${FRAME_VARIANTS[outputs[0].variant]}[o0]`
+    : `[0:v]split=${n}${outputs.map((_, i) => `[s${i}]`).join("")};` +
+      outputs.map((o, i) => `[s${i}]${FRAME_VARIANTS[o.variant]}[o${i}]`).join(";");
+  return [
+    "-y",
+    ...(isUrl ? ["-user_agent", UA, "-headers", "Referer: https://www.tiktok.com/\r\n"] : []),
+    // Decoder threads only add overhead on a fraction of a core.
+    ...(singleThread ? ["-threads", "1"] : []),
+    "-ss", seekSec.toFixed(3),
+    "-i", source,
+    "-filter_complex", graph,
+    ...outputs.flatMap((o, i) => [
+      "-map", `[o${i}]`, "-frames:v", "1", "-q:v", String(jpegQualityFor(o.variant)), o.out,
+    ]),
+  ];
+}
+
+async function toFrame(
+  raw: Buffer | null,
+  variant: FrameVariant,
+  timestampSec: number
+): Promise<ExtractedFrame | null> {
+  if (!raw || !isValidSearchImage(raw)) return null;
+  return { base64: `data:image/jpeg;base64,${raw.toString("base64")}`, variant, timestampSec };
+}
+
+/** Old path, one ffmpeg run per crop: only used when the combined run fails. */
+async function capturePerVariant(
+  source: string,
+  timestampSec: number,
+  framePathFor: (v: FrameVariant) => string,
+  variants: FrameVariant[],
+  isUrl: boolean
+): Promise<ExtractedFrame[]> {
+  const frames: ExtractedFrame[] = [];
+  for (const variant of variants) {
+    try {
+      const raw = await readValidatedFrame(source, timestampSec, FRAME_VARIANTS[variant], framePathFor(variant), isUrl, variant);
+      const frame = await toFrame(raw, variant, timestampSec);
+      if (frame) frames.push(frame);
+    } catch {
+      // skip unreadable output
+    }
+  }
+  return frames;
+}
+
+/**
+ * All crops at one timestamp from a single ffmpeg run. If that run fails — one
+ * crop can sink the whole graph, e.g. the 16:9 band on a landscape video — each
+ * crop is retried on its own so the others still come through.
+ */
+export async function captureVariantsAtTimestamp(
   source: string,
   timestampSec: number,
   tmpDir: string,
@@ -276,34 +344,50 @@ async function extractVariantsAtTimestamp(
   variants: FrameVariant[],
   isUrl: boolean
 ): Promise<ExtractedFrame[]> {
-  const frames: ExtractedFrame[] = [];
-
-  for (const variant of variants) {
-    const framePath = path.join(
-      tmpDir,
-      `${prefix}_${variant}_${Math.round(timestampSec * 1000)}.jpg`
-    );
-    try {
-      const raw = await readValidatedFrame(
-        source,
-        timestampSec,
-        FRAME_VARIANTS[variant],
-        framePath,
-        isUrl,
-        variant
-      );
-      if (!raw) continue;
-      frames.push({
-        base64: `data:image/jpeg;base64,${raw.toString("base64")}`,
-        variant,
-        timestampSec,
-      });
-    } catch {
-      // skip unreadable output
-    }
+  const framePathFor = (v: FrameVariant) => path.join(tmpDir, `${prefix}_${v}_${Math.round(timestampSec * 1000)}.jpg`);
+  const outputs = variants.map((variant) => ({ variant, out: framePathFor(variant) }));
+  const { ok } = await spawnFfmpeg(
+    buildCaptureArgs(source, timestampSec, outputs, { isUrl, singleThread: IS_CONSTRAINED }),
+    IS_CONSTRAINED ? 12_000 : 45_000
+  );
+  if (!ok) {
+    if (isAborted()) return [];
+    return capturePerVariant(source, timestampSec, framePathFor, variants, isUrl);
   }
 
+  const frames: ExtractedFrame[] = [];
+  for (const { variant, out } of outputs) {
+    let raw = await readFile(out).catch(() => null);
+    // A 720p full frame over trace.moe's 1 MB limit: redo just that one at 640p.
+    if (raw && raw.length > TRACE_MOE_MAX_BYTES && variant === "full") {
+      raw = (await captureFrame(source, timestampSec, FALLBACK_SCALE, out, isUrl, 5))
+        ? await readFile(out).catch(() => null)
+        : null;
+    }
+    const frame = await toFrame(raw, variant, timestampSec);
+    if (frame) frames.push(frame);
+  }
   return frames;
+}
+
+export interface VideoSources {
+  hdVideoUrl: string | null;
+  tikwmProxyUrl: string;
+  videoUrl: string;
+  wmVideoUrl: string | null;
+}
+
+/**
+ * Download order. TikTok's HD file is usually 1080p HEVC; the SD `play` file is
+ * ~576p H.264 at a similar size and decodes ~5x cheaper — on constrained hosts
+ * that is the difference between finishing and hitting the frame budget.
+ * trace.moe compares at ≤640 px, so SD loses little.
+ */
+export function orderVideoSources(video: VideoSources, constrained = IS_CONSTRAINED): string[] {
+  const order = constrained
+    ? [video.videoUrl, video.hdVideoUrl, video.tikwmProxyUrl, video.wmVideoUrl]
+    : [video.hdVideoUrl, video.tikwmProxyUrl, video.videoUrl, video.wmVideoUrl];
+  return [...new Set(order.filter((u): u is string => !!u))];
 }
 
 function dedupeTimestamps(timestamps: number[], minGapSec = 1.2): number[] {
@@ -427,7 +511,7 @@ async function extractFromSource(
     }
     const isSceneCut = sceneSample.some((s) => Math.abs(s - ts) < 0.5);
     const variants = isSceneCut ? pipVariants : evenVariants;
-    const batch = await extractVariantsAtTimestamp(
+    const batch = await captureVariantsAtTimestamp(
       source,
       ts,
       tmpDir,

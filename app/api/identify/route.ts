@@ -4,7 +4,7 @@ import type { PrefetchedPost } from "@/lib/tikwm-browser";
 import { searchByBuffer } from "@/lib/tracemoe";
 import { bytesFromDataUrl, isValidSearchImage } from "@/lib/image-bytes";
 import { getMediaByIds } from "@/lib/anilist";
-import { extractFrames, framesForAiIdentification, type ExtractedFrame } from "@/lib/frame-extractor";
+import { extractFrames, framesForAiIdentification, orderVideoSources, type ExtractedFrame } from "@/lib/frame-extractor";
 import { identifyAnimeFromImages, readAnimeNamesFromSlide } from "@/lib/ai-identify";
 import {
   fetchComments,
@@ -404,8 +404,7 @@ function hasStrongVisual(tagged: TaggedResult[], candidateIds: Set<number>): boo
 
 async function identifyVideo(ctx: IdentifyContext): Promise<RankedEntry[]> {
   const { video, hasTime } = ctx;
-  const sources = [...new Set([video.hdVideoUrl, video.tikwmProxyUrl, video.videoUrl, video.wmVideoUrl]
-    .filter((u): u is string => !!u))];
+  const sources = orderVideoSources(video);
 
   // Frames download while the text candidates resolve.
   ctx.stage("frames");

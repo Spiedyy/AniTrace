@@ -30,7 +30,8 @@ vi.mock("@/lib/anilist", () => ({
     return new Map(m && ids.includes(m.id) ? [[m.id, m]] : []);
   }),
 }));
-vi.mock("@/lib/frame-extractor", () => ({
+vi.mock("@/lib/frame-extractor", async (importOriginal) => ({
+  orderVideoSources: (await importOriginal<typeof import("@/lib/frame-extractor")>()).orderVideoSources,
   extractFrames: vi.fn(async () => []),
   framesForAiIdentification: vi.fn((frames: { base64: string }[]) => frames.map((f) => f.base64)),
 }));
