@@ -6,6 +6,7 @@
  * GET /me does not spend quota.
  */
 import { readFile } from "node:fs/promises";
+import http from "node:http";
 import https from "node:https";
 import path from "node:path";
 
@@ -13,6 +14,41 @@ import path from "node:path";
 export const DEFAULT_SEARCHES_PER_VIDEO = 12;
 /** Slideshows search one slide per search, capped like videos (MAX_TRACE_MOE_SEARCHES). */
 export const DEFAULT_SEARCHES_PER_SLIDESHOW = 12;
+/** The route's largest cap (local, unconstrained): assumed when the server doesn't report its own. */
+export const WORST_CASE_SEARCHES_PER_POST = 36;
+
+/**
+ * Per-post trace.moe cap of the server being evaluated, from its /api/health
+ * (`traceMoeSearchesPerPost`). The cap depends on the server's env
+ * (ANITRACE_CONSTRAINED / RENDER / TRACE_MOE_MAX_SEARCHES), not the eval's —
+ * guessing 12 when the server allowed 36 under-estimated a run by ~150 searches.
+ */
+export function searchesPerPost(health) {
+  const n = health?.traceMoeSearchesPerPost;
+  return Number.isInteger(n) && n > 0 ? n : WORST_CASE_SEARCHES_PER_POST;
+}
+
+/** GET a JSON document with node:http(s) (see fetchQuota for why not fetch); null on any failure. */
+export function getJson(url, timeoutMs = 10_000) {
+  return new Promise((resolve) => {
+    const u = new URL(url);
+    const req = (u.protocol === "https:" ? https : http).get(u, { timeout: timeoutMs, agent: false }, (res) => {
+      let body = "";
+      res.setEncoding("utf8");
+      res.on("data", (c) => (body += c));
+      res.on("end", () => {
+        try {
+          resolve(res.statusCode === 200 ? JSON.parse(body) : null);
+        } catch {
+          resolve(null);
+        }
+      });
+    });
+    req.on("timeout", () => req.destroy());
+    req.on("error", () => resolve(null));
+  });
+}
+
 /** Always leave this much for the live app. */
 export const DEFAULT_RESERVE = 300;
 

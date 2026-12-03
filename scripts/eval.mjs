@@ -37,7 +37,15 @@ import http from "node:http";
 import https from "node:https";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_RESERVE, checkBudget, estimateSearches, fetchQuota, readEnvValue } from "./quota-guard.mjs";
+import {
+  DEFAULT_RESERVE,
+  checkBudget,
+  estimateSearches,
+  fetchQuota,
+  getJson,
+  readEnvValue,
+  searchesPerPost,
+} from "./quota-guard.mjs";
 
 const args = process.argv.slice(2);
 const arg = (name, fallback) => {
@@ -104,7 +112,12 @@ const RESERVE = Number(arg("reserve", String(DEFAULT_RESERVE)));
 const DRY_RUN = args.includes("--dry-run");
 const traceKey = await readEnvValue(ROOT, "TRACE_MOE_API_KEY");
 const quotaBefore = await fetchQuota(traceKey);
-const estimate = estimateSearches(fixtures);
+const health = await getJson(`${BASE}/api/health`);
+const perPost = searchesPerPost(health);
+if (health?.traceMoeSearchesPerPost == null) {
+  console.warn(`Server didn't report its trace.moe cap (${health ? "older build" : "not reachable"}) — assuming ${perPost} per post.`);
+}
+const estimate = estimateSearches(fixtures, { perVideo: perPost, perSlideshow: perPost });
 if (!quotaBefore) {
   console.error("Could not read trace.moe /me (no key or API down) — refusing to run blind.");
   process.exit(1);

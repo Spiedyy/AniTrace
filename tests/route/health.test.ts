@@ -14,6 +14,21 @@ describe("/api/health", () => {
     expect(await res.json()).toMatchObject({ ok: true, commit: "002ecda" });
   });
 
+  it("reports the trace.moe cap per post, so the eval can estimate its cost", async () => {
+    vi.stubEnv("ANITRACE_CONSTRAINED", "1");
+    let { GET } = await import("@/app/api/health/route");
+    expect((await GET().json()).traceMoeSearchesPerPost).toBe(12);
+
+    vi.unstubAllEnvs();
+    vi.stubEnv("ANITRACE_CONSTRAINED", "");
+    vi.stubEnv("RENDER", "");
+    vi.stubEnv("VERCEL", "");
+    vi.stubEnv("TRACE_MOE_MAX_SEARCHES", "");
+    vi.resetModules();
+    ({ GET } = await import("@/app/api/health/route"));
+    expect((await GET().json()).traceMoeSearchesPerPost).toBe(36);
+  });
+
   it("says 'local' outside Render", async () => {
     vi.stubEnv("RENDER_GIT_COMMIT", "");
     const { GET } = await import("@/app/api/health/route");

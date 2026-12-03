@@ -53,6 +53,7 @@ import {
 } from "@/lib/identify/verify";
 import type { SuggestionSource } from "@/types";
 import { rankResults, suggestionTier, type RankedEntry } from "@/lib/identify/rank";
+import { traceMoeSearchesPerPost } from "@/lib/identify/limits";
 import { NDJSON, type IdentifyEvent, type IdentifyStage, type StageEvent } from "@/lib/identify/stages";
 import { userText } from "@/lib/log";
 
@@ -66,14 +67,7 @@ const IS_CONSTRAINED_HOST = !!(process.env.RENDER || process.env.ANITRACE_CONSTR
 const IDENTIFY_DEADLINE_MS = process.env.VERCEL ? 55_000 : IS_CONSTRAINED_HOST ? 60_000 : 120_000;
 /** Frame extraction gets at most this long; then the cover image stands in. */
 const FRAME_BUDGET_MS = IS_CONSTRAINED_HOST ? 35_000 : 102_000;
-/**
- * trace.moe searches per request (verification + open search). The paid key has
- * a 1,000/24 h quota shared by the live app and the eval — keep this low.
- * TRACE_MOE_MAX_SEARCHES overrides; ANITRACE_CONSTRAINED=1 mimics Render locally.
- */
-const MAX_TRACE_MOE_SEARCHES =
-  Number(process.env.TRACE_MOE_MAX_SEARCHES) ||
-  (process.env.VERCEL ? 8 : process.env.RENDER || process.env.ANITRACE_CONSTRAINED ? 12 : 36);
+const MAX_TRACE_MOE_SEARCHES = traceMoeSearchesPerPost();
 /** How many text candidates get a restricted trace.moe check (each costs ≤2 searches). */
 const MAX_VERIFY_CANDIDATES = 3;
 const MAX_VIDEO_RESULTS = 3;

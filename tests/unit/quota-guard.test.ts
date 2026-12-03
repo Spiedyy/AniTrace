@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 // @ts-expect-error — plain .mjs script helper, no type declarations
-import { checkBudget, estimateSearches } from "../../scripts/quota-guard.mjs";
+import { checkBudget, estimateSearches, searchesPerPost } from "../../scripts/quota-guard.mjs";
 
 describe("eval trace.moe quota guard", () => {
   const fixtures = [
@@ -12,6 +12,16 @@ describe("eval trace.moe quota guard", () => {
   it("estimates worst-case searches, counting slideshows per slide", () => {
     expect(estimateSearches(fixtures)).toBe(12 + 12 + 12);
     expect(estimateSearches(fixtures, { perVideo: 36, perSlideshow: 10 })).toBe(82);
+  });
+
+  it("uses the server's own per-post cap, and the worst case when it doesn't say", () => {
+    // 2026-12-03: the server ran without ANITRACE_CONSTRAINED (36/post) while the
+    // estimate assumed 12 → estimated 228, spent ≈ 380.
+    expect(searchesPerPost({ ok: true, traceMoeSearchesPerPost: 12 })).toBe(12);
+    expect(searchesPerPost({ ok: true, traceMoeSearchesPerPost: 36 })).toBe(36);
+    expect(searchesPerPost({ ok: true, commit: "local" })).toBe(36); // older server
+    expect(searchesPerPost(null)).toBe(36); // health unreachable
+    expect(searchesPerPost({ traceMoeSearchesPerPost: -1 })).toBe(36);
   });
 
   it("refuses a run that could dip into the live app's reserve", () => {
