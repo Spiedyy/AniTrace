@@ -10,6 +10,12 @@ const ANILIST_TIMEOUT_MS = 4_000;
  * saves round trips, not budget, so the limiter counts searches.
  */
 const MAX_SEARCHES_PER_MINUTE = Number(process.env.ANILIST_PER_MINUTE) || 28;
+/**
+ * Points only id lookups may use. A trace.moe match is useless without its
+ * AniList record, and text searches (hashtags, comments) can otherwise empty
+ * the window first — in the 2026-12-03 eval that threw away two 2-frame matches.
+ */
+const ID_LOOKUP_RESERVE = Math.min(4, MAX_SEARCHES_PER_MINUTE - 1);
 /** Wait at most this long for a free slot; otherwise give up (caller degrades). */
 const MAX_WAIT_MS = 6_000;
 
@@ -58,19 +64,23 @@ const MEDIA_FIELDS = `
 /** One timestamp per search point spent in the last minute. */
 const sentAt: number[] = [];
 
-/** Sliding-window limiter shared by every request in this process; `cost` = searches in the request. */
-async function acquireSlot(cost = 1): Promise<boolean> {
-  const need = Math.min(Math.max(cost, 1), MAX_SEARCHES_PER_MINUTE);
+/**
+ * Sliding-window limiter shared by every request in this process; `cost` = searches in the request.
+ * `idLookup` may also use the last ID_LOOKUP_RESERVE points; searches may not.
+ */
+async function acquireSlot(cost = 1, idLookup = false): Promise<boolean> {
+  const limit = idLookup ? MAX_SEARCHES_PER_MINUTE : MAX_SEARCHES_PER_MINUTE - ID_LOOKUP_RESERVE;
+  const need = Math.min(Math.max(cost, 1), limit);
   const deadline = Date.now() + MAX_WAIT_MS;
   for (;;) {
     const now = Date.now();
     while (sentAt.length && now - sentAt[0] >= 60_000) sentAt.shift();
-    if (sentAt.length + need <= MAX_SEARCHES_PER_MINUTE) {
+    if (sentAt.length + need <= limit) {
       for (let i = 0; i < need; i++) sentAt.push(now);
       return true;
     }
     // Wait until enough of the oldest points have left the window.
-    const waitMs = sentAt[sentAt.length + need - MAX_SEARCHES_PER_MINUTE - 1] + 60_000 - now;
+    const waitMs = sentAt[sentAt.length + need - limit - 1] + 60_000 - now;
     if (now + waitMs > deadline) {
       console.warn("[anilist] local rate limit reached — skipping lookup");
       return false;
@@ -97,9 +107,10 @@ async function anilistQuery<T>(
   query: string,
   variables: Record<string, unknown>,
   cost = 1,
-  retry = true
+  retry = true,
+  idLookup = false
 ): Promise<T | null> {
-  if (!(await acquireSlot(cost))) return null;
+  if (!(await acquireSlot(cost, idLookup))) return null;
   try {
     const response = await fetch(ANILIST_GRAPHQL_URL, {
       method: "POST",
@@ -115,7 +126,7 @@ async function anilistQuery<T>(
         console.warn(`[anilist] rate limited (429)${willRetry ? " — retrying" : ""}`);
         if (willRetry) {
           await new Promise((r) => setTimeout(r, retryAfterS * 1000));
-          return anilistQuery<T>(query, variables, cost, false);
+          return anilistQuery<T>(query, variables, cost, false, idLookup);
         }
       }
       return null;
@@ -195,7 +206,10 @@ export async function getMediaByIds(ids: number[]): Promise<Map<number, AniListM
   if (missing.length > 0) {
     const data = await anilistQuery<{ Page: { media: AniListMedia[] } | null }>(
       `query ($ids: [Int]) { Page(perPage: 50) { media(id_in: $ids, type: ANIME) { ${MEDIA_FIELDS} } } }`,
-      { ids: missing }
+      { ids: missing },
+      1,
+      true,
+      true
     );
     if (data?.Page) {
       for (const m of data.Page.media) {

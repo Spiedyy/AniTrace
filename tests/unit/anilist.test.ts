@@ -85,6 +85,35 @@ describe("anilist client", () => {
     vi.useRealTimers();
   });
 
+  it("keeps budget for id lookups after text searches have used theirs (eval #6/#7)", async () => {
+    // 2026-12-03 eval: comment/hashtag searches emptied the window, so the AniList
+    // lookup for a 98.8% two-frame trace.moe match was skipped and the match lost.
+    vi.useFakeTimers();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const { variables } = JSON.parse(String(init?.body));
+      if ("ids" in variables) {
+        return new Response(JSON.stringify({ data: { Page: { media: [media(5, "match")] } } }), { status: 200 });
+      }
+      const data: Record<string, unknown> = {};
+      Object.keys(variables).forEach((_, i) => (data[`t${i}`] = { media: [] }));
+      return new Response(JSON.stringify({ data }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    // Text searches ask for every slot in the window (same minute, no time passes)…
+    const terms = (p: string, n: number) => Array.from({ length: n }, (_, i) => ({ search: `${p}${i}`, perPage: 5 }));
+    await searchMediaBatch(terms("a", 20));
+    void searchMediaBatch(terms("b", 8));
+    await vi.advanceTimersByTimeAsync(0);
+    // …and the id lookup for a visual match still goes through, without waiting.
+    const lookup = getMediaByIds([5]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect((await lookup).get(5)?.title.romaji).toBe("match");
+    await vi.advanceTimersByTimeAsync(7_000); // let the waiting batch give up
+    vi.useRealTimers();
+  });
+
   it("looks up several trace.moe AniList ids in one request", async () => {
     const fetchMock = vi.fn(async () =>
       new Response(JSON.stringify({ data: { Page: { media: [media(5, "a"), media(9, "b")] } } }), { status: 200 })
