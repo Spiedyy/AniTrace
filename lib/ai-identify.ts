@@ -54,7 +54,12 @@ export async function readAnimeNamesFromSlide(base64Image: string): Promise<stri
     if (!match) return [];
     const parsed = JSON.parse(match[0]);
     return Array.isArray(parsed) ? parsed.filter((s: unknown) => typeof s === "string" && s.length > 1) : [];
-  } catch {
+  } catch (err) {
+    // Say why: a bad key once looked exactly like "no title on this slide" (eval 2026-12-03).
+    // Only the error's status/message — never the image or the reply.
+    const status = (err as { status?: number })?.status;
+    const message = err instanceof Error ? err.message : String(err);
+    console.warn(`[ai-identify] slide text read failed${status ? ` (HTTP ${status})` : ""}: ${message.slice(0, 160)}`);
     return [];
   }
 }
