@@ -66,13 +66,12 @@
   },
   {
     "url": "https://www.tiktok.com/@yakuzens/video/7696000761381276958",
-    "expectedMalId": 0,
-    "expectNoAnime": true,
+    "expectedMalId": 65170,
     "tags": [
-      "negative",
-      "music-video"
+      "music-video",
+      "upcoming"
     ],
-    "note": "Owner: just a music video (#demvamps), no anime. Correct answer: no result."
+    "note": "#demvamps music video. Owner (2026-12-03): counts as DemVAMPS (MAL 65170), the announced, not-yet-released HEVN STAGE anime it promotes. Was expectNoAnime before."
   },
   {
     "url": "https://www.tiktok.com/@jxctr0/video/7695789853212003606",
@@ -92,13 +91,12 @@
   },
   {
     "url": "https://www.tiktok.com/@aricyo52/video/7693994556580220181",
-    "expectedMalId": 0,
-    "expectNoAnime": true,
+    "expectedMalId": 65170,
     "tags": [
-      "negative",
-      "music-video"
+      "music-video",
+      "upcoming"
     ],
-    "note": "Owner: the same #demvamps music video as the yakuzens post, no anime. Correct answer: no result."
+    "note": "Same #demvamps music video as the yakuzens post. Owner (2026-12-03): counts as DemVAMPS (MAL 65170). Was expectNoAnime before."
   },
   {
     "url": "https://www.tiktok.com/@rykujou/video/7686962603129752852",
