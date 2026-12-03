@@ -309,6 +309,29 @@ describe("visual identification", () => {
     expect(identifyAnimeFromImages).not.toHaveBeenCalled(); // confirmed → no Claude call
   });
 
+  it("keeps searches back to check Claude's guess, and drops the guess the video contradicts (eval #3)", async () => {
+    // 2026-12-03 eval: the open search spent the whole cap, so "Jujutsu Kaisen"
+    // (Claude, high confidence) was never checked and outranked the right anime,
+    // seen on one frame at 88%.
+    const { url, ip } = nextIds();
+    vi.mocked(fetchTikTokVideo).mockResolvedValue(video({ duration: 60 }));
+    vi.mocked(extractFrames).mockResolvedValue(Array.from({ length: 40 }, (_, i) => frame(i + 1)));
+    vi.mocked(searchByBuffer).mockImplementation(async (_b, _m, opts) => {
+      if (opts?.anilistId) return tm(hit(opts.anilistId, 0.31)); // Claude's pick doesn't look like the video
+      return openSearchCount() === 1 ? tm(hit(101922, 0.882)) : tm();
+    });
+    ani.byId = DEMON_SLAYER_MEDIA;
+    vi.mocked(identifyAnimeFromImages).mockResolvedValue({
+      title: "Akame ga Kill!", alternativeTitles: [], confidence: "high", reasoning: "",
+    });
+    ani.title = AKAME_MEDIA;
+
+    const data = await (await identify({ url }, ip)).json();
+    expect(vi.mocked(searchByBuffer).mock.calls.some((c) => c[2]?.anilistId === 20613)).toBe(true);
+    expect(data.results.map((r: { malId: number }) => r.malId)).toEqual([38000]);
+    expect(data.results[0]).toMatchObject({ similarity: 0.882, matchSource: "visual" });
+  });
+
   it("does not search near-blank frames (they match random anime at 95%+)", async () => {
     const { url, ip } = nextIds();
     vi.mocked(fetchTikTokVideo).mockResolvedValue(video());

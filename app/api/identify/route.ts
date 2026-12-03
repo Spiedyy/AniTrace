@@ -493,9 +493,18 @@ async function identifyVideo(ctx: IdentifyContext): Promise<RankedEntry[]> {
   const candidateIds = new Set(resolved.map((r) => r.media.id));
   let coverOnly = false;
 
+  // Claude is only asked when no creator-written suggestion (hashtag/caption) is
+  // waiting (step 4). Then keep enough searches to check its guess against the
+  // video: in the 2026-12-03 eval the open search spent the whole cap, and two
+  // unchecked "high confidence" guesses outranked measured visual matches.
+  const creatorSuggestion = resolved.some(
+    (r) => (r.candidate.source === "hashtag" || r.candidate.source === "caption") && !contradicted.has(r.media.id)
+  );
+  const keepForAiCheck = creatorSuggestion ? 0 : Math.min(VERIFY_FRAMES_PER_CANDIDATE, verifyFrames.length);
+
   if (frames.length > 0) ctx.stage("visual");
   for (let i = 0; i < frames.length; i++) {
-    if (quotaDepleted || !hasTime() || searchesLeft <= 0) break;
+    if (quotaDepleted || !hasTime() || searchesLeft <= keepForAiCheck) break;
     const { base64, variant, timestampSec } = frames[i];
     const bytes = bytesFromDataUrl(base64);
     if (!bytes) continue;
@@ -568,9 +577,6 @@ async function identifyVideo(ctx: IdentifyContext): Promise<RankedEntry[]> {
   // Step 4 — AI vision, only when nothing is confirmed and no creator-written
   // suggestion (hashtag/caption) is waiting: protects Claude credit.
   const confirmed = entries.some((e) => e.tier === 0);
-  const creatorSuggestion = resolved.some(
-    (r) => (r.candidate.source === "hashtag" || r.candidate.source === "caption") && !contradicted.has(r.media.id)
-  );
   const aiFrames = frames.length > 0 ? framesForAiIdentification(frames, 8) : cover ? [cover.dataUrl] : [];
   if (!confirmed && !creatorSuggestion && aiFrames.length > 0 && hasTime(7_000)) {
     ctx.stage("ai");
