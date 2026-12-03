@@ -8,6 +8,7 @@ import {
   buildCaptureArgs,
   captureVariantsAtTimestamp,
   orderVideoSources,
+  planTimestamps,
 } from "@/lib/frame-extractor";
 
 const ffmpegBin: string = require("ffmpeg-static");
@@ -95,6 +96,14 @@ describe("captureVariantsAtTimestamp with the real ffmpeg", () => {
   it("skips crops that cannot be made instead of failing the timestamp", async () => {
     const frames = await captureVariantsAtTimestamp(video, 99, dir, "late", ["band", "full"], false);
     expect(frames).toEqual([]); // past the end: nothing, no throw
+  });
+});
+
+describe("planTimestamps", () => {
+  it("lists moments latest first — the order the search wants band crops in", () => {
+    const ts = planTimestamps(60, []);
+    expect(ts.length).toBeGreaterThan(1);
+    expect([...ts].sort((a, b) => b - a)).toEqual(ts);
   });
 });
 

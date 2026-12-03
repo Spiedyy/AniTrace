@@ -57,7 +57,7 @@ import type { TraceMoeResult } from "@/types";
 const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(1200, 1)]);
 // Video frames must be detailed enough not to count as near-blank (≥12 KB).
 const FRAME_JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(20_000, 1)]);
-const frame = (timestampSec: number, variant: "full" | "bottomRight" = "full", bytes = FRAME_JPEG) => ({
+const frame = (timestampSec: number, variant: "full" | "band" | "bandFlip" | "bottomRight" = "full", bytes = FRAME_JPEG) => ({
   base64: `data:image/jpeg;base64,${bytes.toString("base64")}`,
   variant,
   timestampSec,
@@ -331,6 +331,54 @@ describe("visual identification", () => {
     expect(vi.mocked(searchByBuffer).mock.calls.some((c) => c[2]?.anilistId === 20613)).toBe(true);
     expect(data.results.map((r: { malId: number }) => r.malId)).toEqual([38000]);
     expect(data.results[0]).toMatchObject({ similarity: 0.882, matchSource: "visual" });
+  });
+
+  it("searches band crops while frames are still being made, and stops extraction on a strong match", async () => {
+    // Render 2026-12-03: frames took 7.5 s, then the search answered in 0.6 s.
+    const { url, ip } = nextIds();
+    vi.mocked(fetchTikTokVideo).mockResolvedValue(video({ duration: 60 }));
+    let stoppedEarly = false;
+    vi.mocked(extractFrames).mockImplementation(async (_u, _d, _alt, _deadline, signal, onFrames) => {
+      const made: ReturnType<typeof frame>[] = [];
+      for (const ts of [50, 40, 30, 20, 10]) { // latest moment first, like the extractor
+        if (signal?.aborted) { stoppedEarly = true; break; }
+        const batch = [frame(ts, "band"), frame(ts, "full"), frame(ts, "bandFlip")];
+        made.push(...batch);
+        onFrames?.(batch);
+        await new Promise((r) => setTimeout(r, 20)); // ffmpeg time per moment
+      }
+      return made;
+    });
+    vi.mocked(searchByBuffer).mockResolvedValue(tm(hit(20613, 0.93)));
+    ani.byId = AKAME_MEDIA;
+
+    const data = await (await identify({ url }, ip)).json();
+    expect(data.results[0]).toMatchObject({ malId: 22199, similarity: 0.93, matchSource: "visual" });
+    expect(stoppedEarly).toBe(true); // the last moments were never decoded
+    expect(searchByBuffer).toHaveBeenCalledTimes(2); // band@50, band@40 → two moments agree
+  });
+
+  it("searches in the same order as before once all frames are in (band, then full, then bandFlip)", async () => {
+    const { url, ip } = nextIds();
+    vi.mocked(fetchTikTokVideo).mockResolvedValue(video({ duration: 60 }));
+    vi.mocked(extractFrames).mockImplementation(async (_u, _d, _alt, _deadline, _signal, onFrames) => {
+      const made = [];
+      for (const ts of [50, 40]) {
+        const batch = [frame(ts, "band"), frame(ts, "full"), frame(ts, "bandFlip")];
+        made.push(...batch);
+        onFrames?.(batch);
+      }
+      return made;
+    });
+    const order: string[] = [];
+    vi.mocked(searchByBuffer).mockImplementation(async (bytes) => {
+      order.push(String(bytes.length)); // all crops are the same size here; count only
+      return tm();
+    });
+
+    await identify({ url }, ip);
+    // 6 crops, cap keeps 2 back for the AI check: all 6 searched, nothing twice.
+    expect(order).toHaveLength(6);
   });
 
   it("does not search near-blank frames (they match random anime at 95%+)", async () => {

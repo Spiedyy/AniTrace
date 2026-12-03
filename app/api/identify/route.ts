@@ -411,17 +411,100 @@ async function identifyVideo(ctx: IdentifyContext): Promise<RankedEntry[]> {
   const frameDeadlineAt = ctx.startedAt + Math.min(FRAME_BUDGET_MS, IDENTIFY_DEADLINE_MS - 18_000);
   // The budget also cancels a download/ffmpeg run in progress (keeps frames so far),
   // so a slow TikTok CDN can't overrun it by a whole download timeout.
+  /** Stops ffmpeg once the search has its answer — CPU other searches can use. */
+  const stopFrames = new AbortController();
   const frameSignal = AbortSignal.any([
     ...(ctx.signal ? [ctx.signal] : []),
     AbortSignal.timeout(Math.max(1_000, frameDeadlineAt - Date.now())),
+    stopFrames.signal,
   ]);
-  const framesPromise = extractFrames(sources[0], video.duration, sources.slice(1), frameDeadlineAt, frameSignal)
-    .catch((err) => { console.warn("[identify] Frame extraction error:", err); return [] as ExtractedFrame[]; });
-  const [frames, resolved] = await Promise.all([framesPromise, resolveAllCandidates(ctx)]);
-  console.log("[identify] Extracted frame variants:", frames.length);
-  if (IS_DEV) ctx.debugImages.push(...frames.map((f) => f.base64));
+  // Crops arrive per moment (latest first) while ffmpeg works on the rest.
+  const arrived: ExtractedFrame[] = [];
+  let framesDone = false;
+  let wake: (() => void) | null = null;
+  const wakeUp = () => { const w = wake; wake = null; w?.(); };
+  const framesPromise = extractFrames(
+    sources[0], video.duration, sources.slice(1), frameDeadlineAt, frameSignal,
+    (batch) => { arrived.push(...batch); wakeUp(); }
+  )
+    .catch((err) => { console.warn("[identify] Frame extraction error:", err); return [] as ExtractedFrame[]; })
+    .finally(() => { framesDone = true; wakeUp(); });
+  const resolved = await resolveAllCandidates(ctx);
 
   const entries: RankedEntry[] = [];
+  let searchesLeft = MAX_TRACE_MOE_SEARCHES;
+  let quotaDepleted = false;
+  const tagged: TaggedResult[] = [];
+  const candidateIds = new Set(resolved.map((r) => r.media.id));
+  const searchedKeys = new Set<string>();
+  const frameKey = (f: ExtractedFrame) => `${f.variant}@${f.timestampSec}`;
+  let frameNo = 0;
+  let strongVisual = false;
+
+  /** One open trace.moe search; true when two moments agree (stop searching). */
+  const searchFrame = async (f: ExtractedFrame): Promise<boolean> => {
+    searchedKeys.add(frameKey(f));
+    const n = ++frameNo;
+    const { base64, variant, timestampSec } = f;
+    const bytes = bytesFromDataUrl(base64);
+    if (!bytes) return false;
+    // Near-blank frames/crops (fades, black, tiny corners) match random anime at 95%+.
+    if (isNearBlank(variant, bytes.length)) {
+      console.log(`[identify] Frame ${n} ${variant}@${timestampSec.toFixed(1)}s skipped — near-blank (${bytes.length} B)`);
+      return false;
+    }
+    try {
+      searchesLeft--;
+      const res = await searchByBuffer(bytes, "image/jpeg");
+      // Tag by moment, not by crop: band + full of the same second are one sighting.
+      for (const r of res.result ?? []) tagged.push({ result: r, frame: Math.round(timestampSec) });
+      const top = (res.result ?? [])[0];
+      console.log(
+        `[identify] Frame ${n} ${variant}@${timestampSec.toFixed(1)}s (${Math.round(bytes.length / 1024)} KB):`,
+        top ? `${pct(top.similarity)} ${top.filename}` : "no results"
+      );
+      if (hasStrongVisual(tagged, candidateIds)) {
+        console.log(`[identify] Early exit — strong visual match after frame ${n}`);
+        return true;
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes(": 402")) {
+        console.warn("[identify] trace.moe quota or concurrency limit reached (402)");
+        quotaDepleted = true;
+      } else {
+        console.warn(`[identify] Frame ${n} search failed:`, msg);
+      }
+    }
+    return false;
+  };
+
+  // Step 0 — no text suggestion to check first: search band crops as they come
+  // out of ffmpeg. They arrive latest first, the same order the search below
+  // uses, so this changes when frames are searched, not which. Render
+  // (2026-12-03): 7.5 s of frames used to come before the first search.
+  if (resolved.length === 0) {
+    for (;;) {
+      // Claude may be asked later; keep the searches its check needs (step 2).
+      if (quotaDepleted || !hasTime() || searchesLeft <= VERIFY_FRAMES_PER_CANDIDATE) break;
+      const next = arrived.find((f) => f.variant === "band" && !searchedKeys.has(frameKey(f)));
+      if (next) {
+        if (frameNo === 0) ctx.stage("visual");
+        if (await searchFrame(next)) {
+          strongVisual = true;
+          stopFrames.abort();
+          break;
+        }
+        continue;
+      }
+      if (framesDone) break;
+      await new Promise<void>((r) => { wake = r; });
+    }
+  }
+
+  const frames = await framesPromise;
+  console.log(`[identify] Extracted frame variants: ${frames.length}${strongVisual ? " (stopped early)" : ""}`);
+  if (IS_DEV) ctx.debugImages.push(...frames.map((f) => f.base64));
 
   // No video frames (e.g. the server can't download the video): the cover image
   // stands in for them — for checking suggestions, the open search and the AI.
@@ -440,8 +523,6 @@ async function identifyVideo(ctx: IdentifyContext): Promise<RankedEntry[]> {
     : cover
       ? [{ bytes: cover.bytes, timestampSec: 0, variant: "cover" }]
       : [];
-  let searchesLeft = MAX_TRACE_MOE_SEARCHES;
-  let quotaDepleted = false;
   /** Candidates whose restricted search found the anime but it didn't look like the video. */
   const contradicted = new Set<number>();
 
@@ -487,8 +568,6 @@ async function identifyVideo(ctx: IdentifyContext): Promise<RankedEntry[]> {
   }
 
   // Step 2 — open visual search, unless a candidate was already confirmed.
-  const tagged: TaggedResult[] = [];
-  const candidateIds = new Set(resolved.map((r) => r.media.id));
   let coverOnly = false;
 
   // Claude is only asked when no creator-written suggestion (hashtag/caption) is
@@ -500,39 +579,12 @@ async function identifyVideo(ctx: IdentifyContext): Promise<RankedEntry[]> {
   );
   const keepForAiCheck = creatorSuggestion ? 0 : Math.min(VERIFY_FRAMES_PER_CANDIDATE, verifyFrames.length);
 
-  if (frames.length > 0) ctx.stage("visual");
-  for (let i = 0; i < frames.length; i++) {
-    if (quotaDepleted || !hasTime() || searchesLeft <= keepForAiCheck) break;
-    const { base64, variant, timestampSec } = frames[i];
-    const bytes = bytesFromDataUrl(base64);
-    if (!bytes) continue;
-    // Near-blank frames/crops (fades, black, tiny corners) match random anime at 95%+.
-    if (isNearBlank(variant, bytes.length)) {
-      console.log(`[identify] Frame ${i + 1} ${variant}@${timestampSec.toFixed(1)}s skipped — near-blank (${bytes.length} B)`);
-      continue;
-    }
-    try {
-      searchesLeft--;
-      const res = await searchByBuffer(bytes, "image/jpeg");
-      // Tag by moment, not by crop: band + full of the same second are one sighting.
-      for (const r of res.result ?? []) tagged.push({ result: r, frame: Math.round(timestampSec) });
-      const top = (res.result ?? [])[0];
-      console.log(
-        `[identify] Frame ${i + 1} ${variant}@${timestampSec.toFixed(1)}s (${Math.round(bytes.length / 1024)} KB):`,
-        top ? `${pct(top.similarity)} ${top.filename}` : "no results"
-      );
-      if (hasStrongVisual(tagged, candidateIds)) {
-        console.log(`[identify] Early exit — strong visual match after frame ${i + 1}`);
-        break;
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes(": 402")) {
-        console.warn("[identify] trace.moe quota or concurrency limit reached (402)");
-        quotaDepleted = true;
-      } else {
-        console.warn(`[identify] Frame ${i + 1} search failed:`, msg);
-      }
+  if (frames.length > 0 && frameNo === 0) ctx.stage("visual");
+  if (!strongVisual) {
+    for (const f of frames) {
+      if (quotaDepleted || !hasTime() || searchesLeft <= keepForAiCheck) break;
+      if (searchedKeys.has(frameKey(f))) continue; // already searched in step 0
+      if (await searchFrame(f)) break;
     }
   }
 

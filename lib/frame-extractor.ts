@@ -476,7 +476,8 @@ async function extractFromSource(
   tmpDir: string,
   sceneTimestamps: number[],
   prefix: string,
-  deadlineAt?: number
+  deadlineAt?: number,
+  onFrames?: (batch: ExtractedFrame[]) => void
 ): Promise<ExtractedFrame[]> {
   const isUrl = source.startsWith("http://") || source.startsWith("https://");
   // Band first: most edits letterbox the anime in the middle of the 9:16 frame.
@@ -487,10 +488,8 @@ async function extractFromSource(
     ? ["band", "full", "bandFlip"]
     : ["band", "full", "bandFlip", "bottomRight", "topRight"];
 
-  const evenTimestamps = buildEvenTimestamps(duration);
   const sceneSample = IS_CONSTRAINED ? [] : dedupeTimestamps(sceneTimestamps).slice(-6);
-  const maxTimestamps = IS_CONSTRAINED ? 5 : 10;
-  const allTimestamps = dedupeTimestamps([...evenTimestamps, ...sceneSample]).slice(-maxTimestamps);
+  const allTimestamps = planTimestamps(duration, sceneSample);
 
   console.log(
     `[frame-extractor] Sampling ${allTimestamps.length} timestamp(s):`,
@@ -520,9 +519,21 @@ async function extractFromSource(
       isUrl
     );
     frames.push(...batch);
+    if (batch.length > 0) onFrames?.(batch);
   }
 
   return frames;
+}
+
+/**
+ * Moments to sample, LATEST FIRST. The open search tries band crops latest
+ * first, so each band crop can be searched the moment it exists (see onFrames).
+ */
+export function planTimestamps(duration: number, sceneSample: number[]): number[] {
+  const maxTimestamps = IS_CONSTRAINED ? 5 : 10;
+  return dedupeTimestamps([...buildEvenTimestamps(duration), ...sceneSample])
+    .slice(-maxTimestamps)
+    .reverse();
 }
 
 /**
@@ -535,22 +546,26 @@ async function extractFromSource(
  *   time for trace.moe / enrichment on Vercel.
  * @param signal - Abort: kills running ffmpeg, stops the download and returns
  *   the frames extracted so far.
+ * @param onFrames - Called with each moment's crops as soon as they exist
+ *   (latest moment first), so the search can start before extraction ends.
  */
 export function extractFrames(
   videoUrl: string,
   duration: number,
   altVideoUrls: string[] = [],
   deadlineAt?: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onFrames?: (batch: ExtractedFrame[]) => void
 ): Promise<ExtractedFrame[]> {
-  return abortContext.run(signal, () => extractFramesInner(videoUrl, duration, altVideoUrls, deadlineAt));
+  return abortContext.run(signal, () => extractFramesInner(videoUrl, duration, altVideoUrls, deadlineAt, onFrames));
 }
 
 async function extractFramesInner(
   videoUrl: string,
   duration: number,
   altVideoUrls: string[],
-  deadlineAt?: number
+  deadlineAt?: number,
+  onFrames?: (batch: ExtractedFrame[]) => void
 ): Promise<ExtractedFrame[]> {
   const id = crypto.randomBytes(8).toString("hex");
   const tmpDir = path.join(tmpdir(), `anitrace-${id}`);
@@ -596,7 +611,8 @@ async function extractFramesInner(
         tmpDir,
         sceneTimestamps,
         "dl",
-        deadlineAt
+        deadlineAt,
+        onFrames
       );
       console.log("[frame-extractor] Total frame variants (downloaded):", frames.length);
       return sortFramesForSearch(frames);
@@ -607,7 +623,7 @@ async function extractFramesInner(
     for (const url of urlsToTry) {
       if (isAborted() || (deadlineAt != null && Date.now() >= deadlineAt)) break;
       console.log(`[frame-extractor] Direct URL extraction from ${new URL(url).hostname}`);
-      const frames = await extractFromSource(url, duration, tmpDir, [], "url", deadlineAt);
+      const frames = await extractFromSource(url, duration, tmpDir, [], "url", deadlineAt, onFrames);
       if (frames.length > 0) {
         console.log(`[frame-extractor] Direct URL extraction succeeded: ${frames.length} variants`);
         return sortFramesForSearch(frames);
