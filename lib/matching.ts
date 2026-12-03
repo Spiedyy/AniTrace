@@ -83,6 +83,43 @@ export function getBestMatches(
 }
 
 
+/** A trace.moe hit plus the moment it came from (video second, slide index, or -1 for a cover). */
+export interface TaggedResult {
+  result: TraceMoeResult;
+  frame: number;
+}
+
+export interface VisualGroup extends TraceMoeGroup {
+  /** Distinct moments on which this anime scored at least `minSingle`. */
+  frameCount: number;
+  best: TraceMoeResult;
+}
+
+/**
+ * Open-search groups ranked by evidence: anime seen on more distinct moments
+ * first, then by best hit. Not by average — trace.moe returns ~10 hits per
+ * frame, so the right anime collects many weak hits that drag its average
+ * below single-frame noise (eval 2026-12-03: Hyakkano on 2 frames at 88%/86%
+ * was cut by `.slice(0, 3)` behind three one-off 85–87% hits).
+ */
+export function rankVisualGroups(
+  tagged: TaggedResult[],
+  minSingle = MIN_SIMILARITY_SINGLE,
+  minConsensus = MIN_SIMILARITY_CONSENSUS
+): VisualGroup[] {
+  return getBestMatches(tagged.map((t) => t.result), minSingle, minConsensus)
+    .map((group) => {
+      const frames = new Set(
+        tagged
+          .filter((t) => t.result.anilist === group.anilistId && t.result.similarity >= minSingle)
+          .map((t) => t.frame)
+      );
+      const best = group.results.reduce((a, b) => (a.similarity > b.similarity ? a : b));
+      return { ...group, frameCount: frames.size, best };
+    })
+    .sort((a, b) => b.frameCount - a.frameCount || b.best.similarity - a.best.similarity);
+}
+
 /**
  * Generic TikTok hashtags that are NOT anime titles and must be skipped in
  * the hashtag-based MAL fallback to avoid false positives.

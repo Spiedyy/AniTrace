@@ -4,6 +4,7 @@ import {
   getBestMatches,
   getLowConfidenceMatches,
   hashtagSearchQueries,
+  rankVisualGroups,
   titleMatchesHashtag,
   titleOverlap,
 } from "@/lib/matching";
@@ -36,6 +37,38 @@ describe("visual match thresholds", () => {
   it("sorts groups by average similarity", () => {
     const groups = getBestMatches([tm(1, 0.81), tm(2, 0.95), tm(2, 0.93)]);
     expect(groups.map((g) => g.anilistId)).toEqual([2, 1]);
+  });
+
+  it("ranks an anime seen on 2+ frames above single-frame noise (eval fixture #3)", () => {
+    // Real numbers from the 2026-12-03 eval: Hyakkano (expected) hit 88% and 86% on two
+    // moments plus several weak hits; three unrelated anime each hit ~85–87% once.
+    const HYAKKANO = 1;
+    const tagged = [
+      { result: tm(HYAKKANO, 0.882), frame: 17 },
+      { result: tm(HYAKKANO, 0.861), frame: 9 },
+      { result: tm(HYAKKANO, 0.699), frame: 12 },
+      { result: tm(HYAKKANO, 0.616), frame: 14 },
+      { result: tm(HYAKKANO, 0.574), frame: 14 },
+      { result: tm(HYAKKANO, 0.533), frame: 4 },
+      { result: tm(HYAKKANO, 0.464), frame: 7 },
+      { result: tm(2, 0.866), frame: 17 }, // Planet With
+      { result: tm(3, 0.846), frame: 17 }, // Majestic Prince
+      { result: tm(4, 0.842), frame: 9 }, // Yu Yu Hakusho
+    ];
+    const groups = rankVisualGroups(tagged);
+    expect(groups[0].anilistId).toBe(HYAKKANO);
+    expect(groups[0].frameCount).toBe(2);
+    expect(groups[0].best.similarity).toBe(0.882);
+    expect(groups.slice(0, 3).map((g) => g.anilistId)).toContain(HYAKKANO);
+  });
+
+  it("ranks single-frame groups by their best hit, not the average", () => {
+    const groups = rankVisualGroups([
+      { result: tm(1, 0.9), frame: 1 },
+      { result: tm(1, 0.5), frame: 2 },
+      { result: tm(2, 0.85), frame: 3 },
+    ]);
+    expect(groups.map((g) => [g.anilistId, g.frameCount])).toEqual([[1, 1], [2, 1]]);
   });
 
   it("low-confidence band excludes accepted groups and very weak hits", () => {

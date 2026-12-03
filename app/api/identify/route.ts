@@ -23,6 +23,8 @@ import {
   GENERIC_TAGS,
   extractHashtags,
   getBestMatches,
+  rankVisualGroups,
+  type TaggedResult,
 } from "@/lib/matching";
 import {
   getClientIp,
@@ -383,8 +385,6 @@ function unverifiedEntry(rc: ResolvedCandidate): RankedEntry {
   };
 }
 
-interface TaggedResult { result: TraceMoeResult; frame: number }
-
 /** Does one of the post's (non-generic) hashtags name this anime? */
 function hashtagsName(hashtags: Set<string>, media: ResolvedMedia): boolean {
   for (const raw of hashtags) {
@@ -551,13 +551,12 @@ async function identifyVideo(ctx: IdentifyContext): Promise<RankedEntry[]> {
   // Step 3 — turn visual groups into results with their measured similarity.
   const minSingle = coverOnly ? 0.60 : MIN_SIMILARITY_SINGLE;
   const minConsensus = coverOnly ? 0.47 : MIN_SIMILARITY_CONSENSUS;
-  const groups = getBestMatches(tagged.map((t) => t.result), minSingle, minConsensus).slice(0, 3);
+  const groups = rankVisualGroups(tagged, minSingle, minConsensus).slice(0, 3);
   const groupMedia = groups.length > 0 && hasTime(2_000) ? await getMediaByIds(groups.map((g) => g.anilistId)) : new Map();
   for (const group of groups) {
     const media = groupMedia.get(group.anilistId);
     if (!isUsableMedia(media) || ctx.excluded.has(media.idMal)) continue;
-    const best = group.results.reduce((a, b) => (a.similarity > b.similarity ? a : b));
-    const frameCount = frameAgreement(tagged, group.anilistId, minSingle);
+    const { best, frameCount } = group;
     const corroborated = candidateIds.has(group.anilistId) || hashtagsName(ctx.hashtags, media);
     const confirmed = !coverOnly && (frameCount >= 2 || corroborated);
     // Consensus-only groups (several sub-80% hits from one frame) are noise: don't show them.
