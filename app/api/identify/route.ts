@@ -22,7 +22,6 @@ import {
   MIN_SIMILARITY_CONSENSUS,
   GENERIC_TAGS,
   extractHashtags,
-  getBestMatches,
   rankVisualGroups,
   type TaggedResult,
 } from "@/lib/matching";
@@ -754,12 +753,19 @@ async function identifySlideshow(ctx: IdentifyContext): Promise<RankedEntry[]> {
     }
   }
 
-  const slideGroups = getBestMatches(tagged.map((t) => t.result)).filter((g) => !confirmedIds.has(g.anilistId));
+  // Unconfirmed trace.moe hits on a single slide are posters/key art matching
+  // random anime (eval 2026-12-03: 8 of them at 72–88%, all wrong). Hide them
+  // once slide text or a creator suggestion has named something; keep them as
+  // the fallback when nothing else was found, and keep hits seen on 2+ slides.
+  const textFound = entries.some((e) => e.tier <= 1);
+  const slideGroups = rankVisualGroups(tagged)
+    .filter((g) => !confirmedIds.has(g.anilistId))
+    .filter((g) => !textFound || g.frameCount >= 2);
   const slideMedia = slideGroups.length > 0 ? await getMediaByIds(slideGroups.map((g) => g.anilistId)) : new Map();
   for (const group of slideGroups) {
     const media = slideMedia.get(group.anilistId);
     if (!isUsableMedia(media) || ctx.excluded.has(media.idMal)) continue;
-    const best = group.results.reduce((a, b) => (a.similarity > b.similarity ? a : b));
+    const { best } = group;
     entries.push({
       tier: 2,
       result: mediaToAnimeResult(media, { similarity: best.similarity, matchSource: "visual", episode: best.episode }),

@@ -411,6 +411,35 @@ describe("slideshows (plan item 5)", () => {
     expect(data.results[0]).toMatchObject({ malId: 22199, similarity: 0.93, matchSource: "visual" });
   });
 
+  it("hides one-slide visual hits when slide text already named the anime (eval @yuki.nl)", async () => {
+    // 2026-12-03: 4 right titles from slide text, then 8 one-slide trace.moe hits
+    // (72–88%, posters/key art matching random anime), all wrong.
+    const { url, ip } = nextIds();
+    vi.mocked(fetchTikTokVideo).mockResolvedValue(video({ images: slides(3), duration: 0 }));
+    vi.mocked(searchByBuffer).mockImplementation(async () =>
+      openSearchCount() === 2 ? tm(hit(101922, 0.86)) : tm()
+    );
+    vi.mocked(readAnimeNamesFromSlide).mockResolvedValue(["Akame ga Kill"]);
+    ani.title = AKAME_MEDIA;
+    ani.byId = DEMON_SLAYER_MEDIA;
+
+    const data = await (await identify({ url }, ip)).json();
+    expect(data.results.map((r: { malId: number }) => r.malId)).toEqual([22199]);
+  });
+
+  it("still shows a one-slide visual hit when nothing else was found", async () => {
+    const { url, ip } = nextIds();
+    vi.mocked(fetchTikTokVideo).mockResolvedValue(video({ images: slides(3), duration: 0 }));
+    vi.mocked(searchByBuffer).mockImplementation(async () =>
+      openSearchCount() === 2 ? tm(hit(101922, 0.86)) : tm()
+    );
+    ani.byId = DEMON_SLAYER_MEDIA;
+
+    const data = await (await identify({ url }, ip)).json();
+    expect(data.results.map((r: { malId: number }) => r.malId)).toEqual([38000]);
+    expect(data.results[0]).toMatchObject({ similarity: 0.86, matchSource: "visual" });
+  });
+
   it("reads the cover slide last, when budget is left", async () => {
     const { url, ip } = nextIds();
     vi.mocked(fetchTikTokVideo).mockResolvedValue(video({ images: slides(3), duration: 0 }));
