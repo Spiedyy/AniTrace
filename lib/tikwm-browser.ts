@@ -39,15 +39,19 @@ export async function prefetchTikTokPost(
   fetchImpl: typeof fetch = fetch
 ): Promise<PrefetchedPost | null> {
   try {
-    const post = await postForm("/api/", { url: tiktokUrl, hd: "1" }, fetchImpl);
-    if (!post) return null;
-    // TikWM's free API allows ~1 request/second per IP.
+    const postPromise = postForm("/api/", { url: tiktokUrl, hd: "1" }, fetchImpl).catch(() => null);
+    // TikWM's free API allows ~1 request/second per IP — counted from when a
+    // request starts, so the comments go out while the post (3–5 s) is still
+    // loading. Waiting for the post first cost ~2.3 s per search.
     await new Promise((r) => setTimeout(r, 1_100));
-    const commentData = await postForm(
+    const commentPromise = postForm(
       "/api/comment/list",
       { url: tiktokUrl, count: "50", cursor: "0" },
       fetchImpl
     ).catch(() => null);
+    const post = await postPromise;
+    if (!post) return null;
+    const commentData = await commentPromise;
     const comments: PrefetchedComment[] = Array.isArray(commentData?.comments)
       ? commentData.comments.map((c: { cid?: string; id?: string; text?: string; digg_count?: number; reply_comment_total?: number }) => ({
           id: String(c.cid ?? c.id ?? ""),
