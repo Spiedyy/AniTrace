@@ -16,6 +16,21 @@ const MAX_SEARCHES_PER_MINUTE = Number(process.env.ANILIST_PER_MINUTE) || 28;
  * the window first — in the 2026-12-03 eval that threw away two 2-frame matches.
  */
 const ID_LOOKUP_RESERVE = Math.min(4, MAX_SEARCHES_PER_MINUTE - 1);
+/**
+ * Points comment lookups may NOT use. Comments are the bulk of a search's
+ * lookups (up to 4) and mostly noise; without this they could empty the window
+ * so the next post's own hashtag was skipped (eval 2026-12-05, #8 → no answer).
+ */
+const NON_COMMENT_RESERVE = Math.min(8, Math.max(0, MAX_SEARCHES_PER_MINUTE - ID_LOOKUP_RESERVE - 1));
+
+/** Who may use how much of the window: comments < creator text / AI < id lookups. */
+export type LookupPriority = "low" | "normal" | "id";
+
+function limitFor(priority: LookupPriority): number {
+  if (priority === "id") return MAX_SEARCHES_PER_MINUTE;
+  if (priority === "normal") return MAX_SEARCHES_PER_MINUTE - ID_LOOKUP_RESERVE;
+  return MAX_SEARCHES_PER_MINUTE - ID_LOOKUP_RESERVE - NON_COMMENT_RESERVE;
+}
 /** Wait at most this long for a free slot; otherwise give up (caller degrades). */
 const MAX_WAIT_MS = 6_000;
 
@@ -66,10 +81,10 @@ const sentAt: number[] = [];
 
 /**
  * Sliding-window limiter shared by every request in this process; `cost` = searches in the request.
- * `idLookup` may also use the last ID_LOOKUP_RESERVE points; searches may not.
+ * Each priority may fill the window only up to its own limit (see limitFor).
  */
-async function acquireSlot(cost = 1, idLookup = false): Promise<boolean> {
-  const limit = idLookup ? MAX_SEARCHES_PER_MINUTE : MAX_SEARCHES_PER_MINUTE - ID_LOOKUP_RESERVE;
+async function acquireSlot(cost = 1, priority: LookupPriority = "normal"): Promise<boolean> {
+  const limit = limitFor(priority);
   const need = Math.min(Math.max(cost, 1), limit);
   const deadline = Date.now() + MAX_WAIT_MS;
   for (;;) {
@@ -108,9 +123,9 @@ async function anilistQuery<T>(
   variables: Record<string, unknown>,
   cost = 1,
   retry = true,
-  idLookup = false
+  priority: LookupPriority = "normal"
 ): Promise<T | null> {
-  if (!(await acquireSlot(cost, idLookup))) return null;
+  if (!(await acquireSlot(cost, priority))) return null;
   try {
     const response = await fetch(ANILIST_GRAPHQL_URL, {
       method: "POST",
@@ -126,7 +141,7 @@ async function anilistQuery<T>(
         console.warn(`[anilist] rate limited (429)${willRetry ? " — retrying" : ""}`);
         if (willRetry) {
           await new Promise((r) => setTimeout(r, retryAfterS * 1000));
-          return anilistQuery<T>(query, variables, cost, false, idLookup);
+          return anilistQuery<T>(query, variables, cost, false, priority);
         }
       }
       return null;
@@ -152,7 +167,10 @@ const termKey = (t: SearchTerm) => `${t.perPage}|${t.search.toLowerCase()}`;
  * trips, not rate-limit points: each uncached search costs one. Returns results
  * in the same order as `terms`; a failed lookup yields `null` for that term.
  */
-export async function searchMediaBatch(terms: SearchTerm[]): Promise<(AniListMedia[] | null)[]> {
+export async function searchMediaBatch(
+  terms: SearchTerm[],
+  { priority = "normal" }: { priority?: Exclude<LookupPriority, "id"> } = {}
+): Promise<(AniListMedia[] | null)[]> {
   const out: (AniListMedia[] | null)[] = terms.map((t) => pageCache.get(termKey(t)) ?? null);
   const missing = [...new Set(terms.filter((_, i) => out[i] === null).map(termKey))];
   if (missing.length > 0) {
@@ -169,7 +187,9 @@ export async function searchMediaBatch(terms: SearchTerm[]): Promise<(AniListMed
     const data = await anilistQuery<Record<string, { media: AniListMedia[] } | null>>(
       `query (${decl.join(", ")}) { ${parts.join("\n")} }`,
       variables,
-      missing.length
+      missing.length,
+      true,
+      priority
     );
     if (data) {
       missing.forEach((key, i) => {
@@ -209,7 +229,7 @@ export async function getMediaByIds(ids: number[]): Promise<Map<number, AniListM
       { ids: missing },
       1,
       true,
-      true
+      "id"
     );
     if (data?.Page) {
       for (const m of data.Page.media) {

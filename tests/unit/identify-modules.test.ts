@@ -130,7 +130,25 @@ describe("resolve: hashtags", () => {
     expect(out.map((r) => r.media.idMal)).toEqual([44406, 36027]);
     const rounds = vi.mocked(searchMediaBatch).mock.calls.map((c) => c[0].map((t) => t.search));
     // AniList charges one point per search, batched or not: 4 searches, not 5.
-    expect(rounds).toEqual([["sparemegreatlord", "King's Game"], ["sparem"], ["spare"]]);
+    // Comments go in their own low-priority request (see the next test).
+    expect(rounds).toEqual([["sparemegreatlord"], ["King's Game"], ["sparem"], ["spare"]]);
+  });
+
+  it("looks up comment candidates at low priority, creator text at normal priority", async () => {
+    await resolveCandidates(
+      [
+        { text: "ousamagame", hashtag: "ousamagame", source: "hashtag", priority: 0 },
+        { text: "this anime will cure you", source: "caption", priority: 1 },
+        { text: "King's Game", source: "comments", priority: 2 },
+      ],
+      new Set()
+    );
+    const calls = vi.mocked(searchMediaBatch).mock.calls.map((c) => ({
+      searches: c[0].map((t) => t.search),
+      priority: c[1]?.priority ?? "normal",
+    }));
+    expect(calls).toContainEqual({ searches: ["King's Game"], priority: "low" });
+    expect(calls).toContainEqual({ searches: ["ousamagame", "this anime will cure you"], priority: "normal" });
   });
 
   it("makes no prefix guesses when the raw hashtag already matched", async () => {

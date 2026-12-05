@@ -176,21 +176,33 @@ export async function resolveCandidates(
 ): Promise<ResolvedCandidate[]> {
   if (candidates.length === 0) return [];
   const found = new Map<TextCandidate, ResolvedMedia>();
-  const search = (terms: SearchTerm[]) =>
-    searchMediaBatch(terms).catch(() => terms.map((): AniListMedia[] | null => null));
+  const search = (terms: SearchTerm[], priority: "low" | "normal" = "normal") =>
+    terms.length === 0
+      ? Promise.resolve([] as (AniListMedia[] | null)[])
+      : searchMediaBatch(terms, { priority }).catch(() => terms.map((): AniListMedia[] | null => null));
+  const termFor = (c: TextCandidate): SearchTerm =>
+    c.hashtag ? { search: c.hashtag, perPage: 10 } : { search: c.text, perPage: 1 };
+  const apply = (list: TextCandidate[], pages: (AniListMedia[] | null)[]) =>
+    list.forEach((c, i) => {
+      const media = c.hashtag
+        ? bestHashtagMatch(c.hashtag, pages[i] ?? [], excluded)
+        : titleMatch(c.text, pages[i], excluded, isNoisySource(c));
+      if (media) found.set(c, media);
+    });
 
   const indexed = await resolveFromIndex(candidates, excluded, found);
 
+  // Comments are looked up at low priority: under load they are skipped
+  // before the creator's own hashtags/caption (see anilist.ts limitFor).
   const rest = candidates.filter((c) => !found.has(c) && !(indexed && c.hashtag));
-  const pages = rest.length > 0
-    ? await search(rest.map((c) => (c.hashtag ? { search: c.hashtag, perPage: 10 } : { search: c.text, perPage: 1 })))
-    : [];
-  rest.forEach((c, i) => {
-    const media = c.hashtag
-      ? bestHashtagMatch(c.hashtag, pages[i] ?? [], excluded)
-      : titleMatch(c.text, pages[i], excluded, isNoisySource(c));
-    if (media) found.set(c, media);
-  });
+  const fromComments = rest.filter((c) => c.source === "comments");
+  const fromCreator = rest.filter((c) => c.source !== "comments");
+  const [creatorPages, commentPages] = await Promise.all([
+    search(fromCreator.map(termFor)),
+    search(fromComments.map(termFor), "low"),
+  ]);
+  apply(fromCreator, creatorPages);
+  apply(fromComments, commentPages);
 
   const guessable = indexed
     ? []

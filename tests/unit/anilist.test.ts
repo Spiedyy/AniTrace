@@ -114,6 +114,31 @@ describe("anilist client", () => {
     vi.useRealTimers();
   });
 
+  it("lets comment lookups use only part of the minute, so the next post's hashtags still go through", async () => {
+    // 2026-12-05 eval: comment lookups (mostly noise) used the window and a
+    // creator's hashtag was skipped → no answer for a post the app knew.
+    vi.useFakeTimers();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const { variables } = JSON.parse(String(init?.body));
+      const data: Record<string, unknown> = {};
+      Object.keys(variables).forEach((_, i) => (data[`t${i}`] = { media: [media(i + 1, "x")] }));
+      return new Response(JSON.stringify({ data }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const terms = (p: string, n: number) => Array.from({ length: n }, (_, i) => ({ search: `${p}${i}`, perPage: 1 }));
+
+    expect((await searchMediaBatch(terms("c", 16), { priority: "low" })).every((p) => p !== null)).toBe(true);
+    const moreComments = searchMediaBatch(terms("d", 1), { priority: "low" });
+    await vi.advanceTimersByTimeAsync(7_000);
+    expect(await moreComments).toEqual([null]); // comment budget used up → skipped
+
+    const hashtag = searchMediaBatch(terms("tag", 1));
+    await vi.advanceTimersByTimeAsync(0);
+    expect((await hashtag)[0]).not.toBeNull(); // normal lookups still fit
+    vi.useRealTimers();
+  });
+
   it("looks up several trace.moe AniList ids in one request", async () => {
     const fetchMock = vi.fn(async () =>
       new Response(JSON.stringify({ data: { Page: { media: [media(5, "a"), media(9, "b")] } } }), { status: 200 })
