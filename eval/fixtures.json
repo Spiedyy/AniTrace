@@ -298,5 +298,25 @@
       "upcoming"
     ],
     "note": "Owner sent 2026-12-08. Official Crunchyroll trailer (93 s); caption names the anime, premieres January 2027."
+  },
+  {
+    "url": "https://www.tiktok.com/@sluipschutters/video/7707365605694852374",
+    "expectedMalId": 0,
+    "expectNoAnime": true,
+    "tags": [
+      "negative",
+      "live-action"
+    ],
+    "note": "Owner sent 2026-12-08: no anime. Dutch live-action comedy sketch (Sluipschutters), 234 s."
+  },
+  {
+    "url": "https://www.tiktok.com/@nothingfpsz/video/7712809187339701524",
+    "expectedMalId": 0,
+    "expectNoAnime": true,
+    "tags": [
+      "negative",
+      "video-game"
+    ],
+    "note": "Owner sent 2026-12-08: no anime. Valorant gameplay clip (Clove), 26 s — stylised game art can look like anime."
   }
 ]
