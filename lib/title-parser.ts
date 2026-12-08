@@ -33,29 +33,47 @@ export function extractTitleCandidates(title: string): string[] {
   );
 
   const candidates: string[] = [];
+  const clean = (s: string) => s.replace(/[^\w\s'\-]/g, " ").replace(/\s+/g, " ").trim();
+  const wordCount = (s: string) => s.split(" ").filter(Boolean).length;
 
   for (const segment of segments) {
-    // Remove leftover special chars, collapse whitespace
-    const cleaned = segment.replace(/[^\w\s'\-]/g, " ").replace(/\s+/g, " ").trim();
+    const cleaned = clean(segment);
     if (!cleaned) continue;
-
-    const words = cleaned.split(" ").filter(Boolean);
-    if (words.length < 2 || words.length > 10) continue;
-
-    // Skip date segments (April 5, 2026)
-    if (MONTH_NAMES.test(cleaned)) continue;
-    if (/\b\d{4}\b/.test(cleaned)) continue;
-
-    // Skip if the majority of significant words are call-to-action generics
-    const significantWords = words.filter((w) => w.length > 2);
-    if (significantWords.length === 0) continue;
-    const genericCount = significantWords.filter((w) =>
-      GENERIC_WORDS.has(w.toLowerCase())
-    ).length;
-    if (genericCount / significantWords.length > 0.5) continue;
-
-    candidates.push(cleaned);
+    if (wordCount(cleaned) <= MAX_SEGMENT_WORDS) {
+      if (isTitleLike(cleaned, MAX_SEGMENT_WORDS)) candidates.push(cleaned);
+      continue;
+    }
+    // A long sentence ("Watch the trailer for <Title>, featuring …"): only a
+    // clause that starts with a lead-in like "trailer for" counts, and what
+    // follows it may be up to MAX_LEAD_IN_TITLE_WORDS (light-novel titles run
+    // long). Other clauses stay prose — they would only cost AniList lookups.
+    for (const clause of segment.split(/[,;:.!?|]/)) {
+      const piece = clean(clause);
+      const stripped = piece.replace(LEAD_IN, "");
+      if (stripped !== piece && isTitleLike(stripped, MAX_LEAD_IN_TITLE_WORDS)) candidates.push(stripped);
+    }
   }
 
   return candidates;
+}
+
+/** Segments longer than this are prose; their clauses are looked at instead. */
+const MAX_SEGMENT_WORDS = 10;
+/** "…trailer for The Guy She Was Interested In Wasn't a Guy at All" is 12 words. */
+const MAX_LEAD_IN_TITLE_WORDS = 14;
+/** Phrases that introduce a title in promo captions. */
+const LEAD_IN =
+  /^(?:(?:watch|check out|see)\s+)?(?:the\s+)?(?:new\s+|official\s+|first\s+|latest\s+)?(?:trailer|teaser|pv|opening|ending|preview|clip|sneak peek)\s+(?:for|of|from)\s+/i;
+
+function isTitleLike(cleaned: string, maxWords: number): boolean {
+  const words = cleaned.split(" ").filter(Boolean);
+  if (words.length < 2 || words.length > maxWords) return false;
+  // Skip date segments (April 5, 2026)
+  if (MONTH_NAMES.test(cleaned)) return false;
+  if (/\b\d{4}\b/.test(cleaned)) return false;
+  // Skip if the majority of significant words are call-to-action generics
+  const significantWords = words.filter((w) => w.length > 2);
+  if (significantWords.length === 0) return false;
+  const genericCount = significantWords.filter((w) => GENERIC_WORDS.has(w.toLowerCase())).length;
+  return genericCount / significantWords.length <= 0.5;
 }

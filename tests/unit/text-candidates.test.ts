@@ -28,6 +28,21 @@ describe("caption title extraction", () => {
     ]);
   });
 
+  it("finds a title inside a long sentence (official trailer captions, owner's fixture 2026-12-08)", () => {
+    const caption =
+      'Watch the trailer for The Guy She Was Interested In Wasn\'t a Guy at All, featuring the opening theme "Breed" by Nirvana 🎵 Premiering on Crunchyroll in January! 💚';
+    expect(extractTitleCandidates(caption)[0]).toBe("The Guy She Was Interested In Wasn't a Guy at All");
+  });
+
+  it("keeps a title with a comma whole when its segment is short", () => {
+    expect(extractTitleCandidates("👉 Spare Me, Great Lord 👈 #anime")).toEqual(["Spare Me Great Lord"]);
+  });
+
+  it("still drops long prose that is not a title", () => {
+    const caption = "this anime will cure your depression trust me guys you need to watch it right now ❤️";
+    expect(extractTitleCandidates(caption)).toEqual([]);
+  });
+
   it("returns nothing for hashtag-only captions", () => {
     expect(extractTitleCandidates("#anime #fyp #edit")).toEqual([]);
   });
