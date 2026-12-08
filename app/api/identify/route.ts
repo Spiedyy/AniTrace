@@ -20,6 +20,7 @@ import { isSafeRemoteUrl } from "@/lib/safe-url";
 import {
   MIN_SIMILARITY_SINGLE,
   MIN_SIMILARITY_CONSENSUS,
+  MIN_SIMILARITY_ONE_FRAME_ANSWER,
   GENERIC_TAGS,
   extractHashtags,
   rankVisualGroups,
@@ -616,6 +617,13 @@ async function identifyVideo(ctx: IdentifyContext): Promise<RankedEntry[]> {
     const confirmed = !coverOnly && (frameCount >= 2 || corroborated);
     // Consensus-only groups (several sub-80% hits from one frame) are noise: don't show them.
     if (frameCount === 0) continue;
+    // Unconfirmed one-frame hits need more (see MIN_SIMILARITY_ONE_FRAME_ANSWER).
+    if (!confirmed && best.similarity < MIN_SIMILARITY_ONE_FRAME_ANSWER) {
+      console.log(
+        `[identify] Visual: ${media.title.english ?? media.title.romaji} ${pct(best.similarity)} on 1 frame — below the one-frame bar, hidden`
+      );
+      continue;
+    }
     console.log(
       `[identify] Visual: ${media.title.english ?? media.title.romaji} ${pct(best.similarity)} ` +
       `on ${frameCount} frame(s)${corroborated ? ", matches text" : ""} → ${confirmed ? "confirmed" : "single-frame"}`

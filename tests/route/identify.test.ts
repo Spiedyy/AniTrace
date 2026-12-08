@@ -273,14 +273,14 @@ describe("text proposes, video confirms", () => {
     // open search finds Demon Slayer on one frame only.
     vi.mocked(searchByBuffer).mockImplementation(async (_b, _m, opts) => {
       if (opts?.anilistId) return tm();
-      return openSearchCount() === 1 ? tm(hit(101922, 0.815)) : tm();
+      return openSearchCount() === 1 ? tm(hit(101922, 0.9)) : tm();
     });
     ani.byId = DEMON_SLAYER_MEDIA;
 
     const data = await (await identify({ url }, ip)).json();
     expect(data.results.map((r: { malId: number }) => r.malId)).toEqual([22199, 38000]);
     expect(data.results[0]).toMatchObject({ similarity: null, matchSource: "text", suggestedBy: "hashtag" });
-    expect(data.results[1]).toMatchObject({ similarity: 0.815, matchSource: "visual" });
+    expect(data.results[1]).toMatchObject({ similarity: 0.9, matchSource: "visual" });
     // A creator hashtag is waiting → no Claude call
     expect(identifyAnimeFromImages).not.toHaveBeenCalled();
   });
@@ -379,6 +379,23 @@ describe("visual identification", () => {
     await identify({ url }, ip);
     // 6 crops, cap keeps 2 back for the AI check: all 6 searched, nothing twice.
     expect(order).toHaveLength(6);
+  });
+
+  it("shows an anime seen on only one frame only from 88% (owner's call, 2026-12-08)", async () => {
+    // Eval: one-frame answers at 81–86% were all wrong (a live-action sketch,
+    // two missed anime); the one right one scored 88.2–89.8%.
+    const run = async (similarity: number) => {
+      const { url, ip } = nextIds();
+      vi.mocked(fetchTikTokVideo).mockResolvedValue(video());
+      vi.mocked(extractFrames).mockResolvedValue([frame(5), frame(10)]);
+      vi.mocked(searchByBuffer).mockReset().mockImplementation(async () =>
+        openSearchCount() === 1 ? tm(hit(101922, similarity)) : tm()
+      );
+      ani.byId = DEMON_SLAYER_MEDIA;
+      return (await (await identify({ url }, ip)).json()).results.map((r: { malId: number }) => r.malId);
+    };
+    expect(await run(0.859)).toEqual([]);
+    expect(await run(0.89)).toEqual([38000]);
   });
 
   it("does not search near-blank frames (they match random anime at 95%+)", async () => {
@@ -544,7 +561,7 @@ describe("browser-fetched post (TikWM blocks the server)", () => {
     expect(data.results).toEqual([]); // the browser's "#akamegakill" was not used
   });
 
-  it("with only the cover image, needs the same 80% as a video frame (no 54% 'Re:ZERO' for a live-action sketch)", async () => {
+  it("with only the cover image, no longer accepts a 54% match ('Re:ZERO' for a live-action sketch)", async () => {
     const { url, ip } = nextIds();
     vi.mocked(fetchTikTokVideo).mockResolvedValue(video());
     vi.mocked(extractFrames).mockResolvedValue([]);
@@ -554,7 +571,7 @@ describe("browser-fetched post (TikWM blocks the server)", () => {
     expect(weak.results).toEqual([]);
 
     const { url: url2, ip: ip2 } = nextIds();
-    vi.mocked(searchByBuffer).mockResolvedValue(tm(hit(101922, 0.86)));
+    vi.mocked(searchByBuffer).mockResolvedValue(tm(hit(101922, 0.9)));
     const strong = await (await identify({ url: url2 }, ip2)).json();
     expect(strong.results.map((r: { malId: number }) => r.malId)).toEqual([38000]);
   });

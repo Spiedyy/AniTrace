@@ -15,6 +15,13 @@ export interface TitleFields {
 // Single frame needs good confidence; consensus across 2+ frames is more reliable.
 export const MIN_SIMILARITY_SINGLE = 0.80;
 export const MIN_SIMILARITY_CONSENSUS = 0.70;
+/**
+ * An anime seen on just one frame (no second frame, no text agreeing) is only
+ * shown from here. Eval 2026-12-08: such answers at 81–86% were all wrong
+ * (a live-action sketch, two edits whose anime never appeared in a frame);
+ * the one right one scored 88.2–89.8%. Owner's call; revisit with more data.
+ */
+export const MIN_SIMILARITY_ONE_FRAME_ANSWER = 0.88;
 
 /** Extract hashtag words from a TikTok video title, lowercased and stripped of punctuation. */
 export function extractHashtags(title: string): Set<string> {
