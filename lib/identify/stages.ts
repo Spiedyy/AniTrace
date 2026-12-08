@@ -21,15 +21,16 @@ export interface StageInfo {
 }
 
 export const STAGES: Record<IdentifyStage, StageInfo> = {
+  // Labels say what is happening, not which sources or services are used (owner's call).
   start: { pct: 3, label: "Starting search…" },
-  download: { pct: 8, label: "Fetching the TikTok…" },
-  reading: { pct: 18, label: "Reading hashtags and comments…" },
-  frames: { pct: 30, label: "Taking frames from the video…" },
-  verify: { pct: 55, label: "Checking suggestions against the video…" },
-  visual: { pct: 65, label: "Searching anime scenes…" },
-  ai: { pct: 85, label: "Asking AI to recognize the scene…" },
-  slides: { pct: 20, label: "Reading the slides…" },
-  done: { pct: 100, label: "Wrapping up…" },
+  download: { pct: 8, label: "Loading the video…" },
+  reading: { pct: 18, label: "Looking at the post…" },
+  frames: { pct: 30, label: "Analyzing the video…" },
+  verify: { pct: 55, label: "Comparing scenes…" },
+  visual: { pct: 65, label: "Searching for a match…" },
+  ai: { pct: 85, label: "Taking a closer look…" },
+  slides: { pct: 20, label: "Looking at the slides…" },
+  done: { pct: 100, label: "Almost done…" },
 };
 
 /** Where a stage's progress may creep up to while it runs (the next stage's start). */
@@ -72,7 +73,7 @@ export function describeStage(e: StageEvent): StageInfo & { ceiling: number } {
     return {
       pct: Math.round(info.pct + (span * (e.current - 1)) / e.total),
       ceiling: Math.round(info.pct + (span * e.current) / e.total),
-      label: `Reading slide ${e.current} of ${e.total}…`,
+      label: `Looking at slide ${e.current} of ${e.total}…`,
     };
   }
   return { ...info, ceiling: STAGE_CEILING[e.stage] };

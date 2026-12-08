@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { identifyWithProgress } from "@/lib/identify-client";
 import { startStageProgress } from "@/lib/search-progress";
-import { describeStage, NDJSON } from "@/lib/identify/stages";
+import { describeStage, NDJSON, STAGES } from "@/lib/identify/stages";
 
 /** A Response whose body arrives in the given chunks (split mid-line on purpose). */
 function chunked(chunks: string[], contentType = NDJSON) {
@@ -63,9 +63,19 @@ describe("stage-driven progress", () => {
     for (let i = 1; i < seen.length; i++) expect(seen[i]).toBeGreaterThanOrEqual(seen[i - 1]);
   });
 
+  it("never tells users which sources are used (owner, 2026-12-08)", () => {
+    const labels = [
+      ...Object.values(STAGES).map((s) => s.label),
+      describeStage({ type: "stage", stage: "slides", current: 3, total: 10 }).label,
+    ];
+    for (const label of labels) {
+      expect(label).not.toMatch(/\b(ai|tiktok|hashtags?|comments?|captions?|suggestions?|frames?|trace|anilist|claude)\b/i);
+    }
+  });
+
   it("advances per slide in slideshows", () => {
     expect(describeStage({ type: "stage", stage: "slides", current: 3, total: 10 })).toMatchObject({
-      label: "Reading slide 3 of 10…",
+      label: "Looking at slide 3 of 10…",
     });
     const a = describeStage({ type: "stage", stage: "slides", current: 1, total: 10 }).pct;
     const b = describeStage({ type: "stage", stage: "slides", current: 10, total: 10 }).pct;

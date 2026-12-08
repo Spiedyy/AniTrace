@@ -143,7 +143,7 @@ export default function Home() {
       }
       if (prefetched) body.prefetched = prefetched;
 
-      // Streams real stages ("Checking suggestions against the video…") until the result.
+      // Streams real stages ("Comparing scenes…") until the result.
       const { data } = await identifyWithProgress(body, (e) => {
         if (searchId === activeSearchIdRef.current) progressCtl.setStage(e);
       });
