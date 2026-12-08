@@ -370,6 +370,19 @@ export async function captureVariantsAtTimestamp(
   return frames;
 }
 
+/** Videos longer than this are big files (a 234 s one: ~20 MB). */
+const LONG_VIDEO_S = 120;
+
+/**
+ * Read frames from the link before trying a full download? On constrained
+ * hosts the download has 12 s; a 4-minute TikTok didn't make it, the frame
+ * budget ran out, and only the cover image was left (2026-12-08). ffmpeg on the
+ * link fetches just the parts around the 5 sampled moments.
+ */
+export function readFromLinkFirst(duration: number, constrained = IS_CONSTRAINED): boolean {
+  return constrained && duration > LONG_VIDEO_S;
+}
+
 export interface VideoSources {
   hdVideoUrl: string | null;
   tikwmProxyUrl: string;
@@ -580,6 +593,26 @@ async function extractFramesInner(
       return false;
     });
 
+    /** ffmpeg reads frames straight from the link (HTTP range requests, no full download). */
+    const fromLinks = async (urls: string[]): Promise<ExtractedFrame[]> => {
+      for (const url of urls) {
+        if (isAborted() || (deadlineAt != null && Date.now() >= deadlineAt)) break;
+        console.log(`[frame-extractor] Direct URL extraction from ${new URL(url).hostname}`);
+        const frames = await extractFromSource(url, duration, tmpDir, [], "url", deadlineAt, onFrames);
+        if (frames.length > 0) {
+          console.log(`[frame-extractor] Direct URL extraction succeeded: ${frames.length} variants`);
+          return sortFramesForSearch(frames);
+        }
+      }
+      return [];
+    };
+
+    if (readFromLinkFirst(duration) && urlsToTry.length > 0) {
+      const frames = await fromLinks(urlsToTry.slice(0, 1));
+      if (frames.length > 0) return frames;
+      if (isAborted()) return [];
+    }
+
     let downloaded = false;
     for (const url of urlsToTry) {
       if (isAborted()) {
@@ -620,15 +653,8 @@ async function extractFramesInner(
 
     if (isAborted()) return [];
     console.log("[frame-extractor] Download failed — trying direct URL extraction");
-    for (const url of urlsToTry) {
-      if (isAborted() || (deadlineAt != null && Date.now() >= deadlineAt)) break;
-      console.log(`[frame-extractor] Direct URL extraction from ${new URL(url).hostname}`);
-      const frames = await extractFromSource(url, duration, tmpDir, [], "url", deadlineAt, onFrames);
-      if (frames.length > 0) {
-        console.log(`[frame-extractor] Direct URL extraction succeeded: ${frames.length} variants`);
-        return sortFramesForSearch(frames);
-      }
-    }
+    const frames = await fromLinks(urlsToTry);
+    if (frames.length > 0) return frames;
 
     console.warn("[frame-extractor] All strategies failed — returning empty");
     return [];

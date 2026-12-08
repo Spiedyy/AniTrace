@@ -36,7 +36,8 @@ function isUsable(media: AniListMedia | null | undefined): media is ResolvedMedi
 /**
  * Does a run-together hashtag name this anime? 0 = no, higher = better.
  *   3: exact ("kaguyasamaloveiswar")
- *   2: the hashtag is the start of a title ("kaguyasama" → "Kaguya-sama: Love is War")
+ *   2: the hashtag is the first whole words of a title ("kaguyasama" → "Kaguya-sama: Love is War");
+ *      it must end where a word ends: "#valorant" is not "Valoran Town"
  *   1: a title (6+ chars) starts the hashtag ("tensuraedit" → "TenSura")
  */
 export function hashtagMatchScore(tag: string, media: AniListMedia): number {
@@ -44,14 +45,29 @@ export function hashtagMatchScore(tag: string, media: AniListMedia): number {
   let best = 0;
   for (const title of allTitles(media)) {
     // "BEAT & MOTION" is hashtagged as #beatandmotion
-    for (const c of new Set([compactTitle(title), compactTitle(title.replace(/&/g, " and "))])) {
+    for (const variant of new Set([title, title.replace(/&/g, " and ")])) {
+      const c = compactTitle(variant);
       if (!c) continue;
       if (c === t) return 3;
-      if (t.length >= 6 && c.startsWith(t)) best = Math.max(best, 2);
+      if (t.length >= 6 && wordPrefixes(variant).has(t)) best = Math.max(best, 2);
       else if (c.length >= 6 && t.startsWith(c)) best = Math.max(best, 1);
     }
   }
   return best;
+}
+
+/**
+ * Compact forms of a title's first 1, 2, 3 … words, also without a leading
+ * "The" ("#exiledheavyknight" → "The Exiled Heavy Knight …").
+ */
+function wordPrefixes(title: string): Set<string> {
+  const words = title.toLowerCase().normalize("NFKD").split(/[^a-z0-9]+/).filter(Boolean);
+  const out = new Set<string>();
+  for (const list of words[0] === "the" ? [words, words.slice(1)] : [words]) {
+    let acc = "";
+    for (const w of list) out.add((acc += w));
+  }
+  return out;
 }
 
 /** First-word guesses for a run-together hashtag ("sparemegreatlord" → "sparem", "spare", "spar"). */
@@ -143,18 +159,23 @@ async function resolveFromIndex(
   excluded: Set<number>,
   found: Map<TextCandidate, ResolvedMedia>
 ): Promise<boolean> {
-  const wanted = new Map<TextCandidate, number>();
+  const wanted = new Map<TextCandidate, { id: number; score: number }>();
   for (const c of candidates) {
     const hits = lookupCompactTitle(compactTitle(c.hashtag ?? c.text), excluded);
     if (hits === null) return false; // index unavailable → caller uses AniList search
     const best = c.hashtag ? hits[0] : hits.find((h) => h.score === 3);
-    if (best) wanted.set(c, best.anilistId);
+    if (best) wanted.set(c, { id: best.anilistId, score: best.score });
   }
   if (wanted.size === 0) return true;
-  const media = await getMediaByIds([...new Set(wanted.values())]);
-  for (const [c, id] of wanted) {
+  const media = await getMediaByIds([...new Set([...wanted.values()].map((w) => w.id))]);
+  for (const [c, { id, score }] of wanted) {
     const m = media.get(id);
-    if (isUsable(m) && !excluded.has(m.idMal)) found.set(c, m);
+    if (!isUsable(m) || excluded.has(m.idMal)) continue;
+    // The index stores squashed titles, so "the hashtag starts a title" can end
+    // mid-word ("#valorant" → "valorantown" = "Valoran Town"). Check the word
+    // boundary on the real titles before trusting it.
+    if (score === 2 && c.hashtag && hashtagMatchScore(c.hashtag, m) < 2) continue;
+    found.set(c, m);
   }
   return true;
 }

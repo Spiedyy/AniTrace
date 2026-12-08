@@ -117,6 +117,17 @@ describe("resolve: hashtags", () => {
     expect((await resolveHashtag("kaguyasama", new Set()))?.idMal).toBe(37999);
   });
 
+  it("matches the start of a title only at a word boundary (#valorant is not 'Valoran Town')", () => {
+    // Owner's no-anime fixture 2026-12-08: a Valorant clip got "Waluolan Xiao Zhen".
+    const VALORAN_TOWN = media(180001, 56771, "Waluolan Xiao Zhen", null, ["Valoran Town"]);
+    expect(hashtagMatchScore("valorant", VALORAN_TOWN)).toBe(0);
+    expect(hashtagMatchScore("valoran", VALORAN_TOWN)).toBe(2);
+    expect(hashtagMatchScore("kaguyasama", KAGUYA)).toBe(2);
+    expect(hashtagMatchScore("ousamagame", KINGS_GAME)).toBe(2);
+    const EXILED = media(180000, 59741, "The Exiled Heavy Knight Knows How to Game the System");
+    expect(hashtagMatchScore("exiledheavyknight", EXILED)).toBe(2); // creators drop "The"
+  });
+
   it("searches raw tags and titles first, then guesses prefixes only for unmatched hashtags", async () => {
     ani.pageFor = (term, perPage) =>
       perPage === 1 ? (term === "King's Game" ? [KINGS_GAME] : []) : term === "spare" ? [SPARE_ME, SPARE_ME_3] : [];

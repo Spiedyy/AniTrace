@@ -602,9 +602,11 @@ async function identifyVideo(ctx: IdentifyContext): Promise<RankedEntry[]> {
   }
 
   // Step 3 — turn visual groups into results with their measured similarity.
-  const minSingle = coverOnly ? 0.60 : MIN_SIMILARITY_SINGLE;
-  const minConsensus = coverOnly ? 0.47 : MIN_SIMILARITY_CONSENSUS;
-  const groups = rankVisualGroups(tagged, minSingle, minConsensus).slice(0, 3);
+  // The cover image gets the same bar as a video frame. It used to accept
+  // 47–60%, which turned noise into answers (owner's no-anime fixture
+  // 2026-12-08: a live-action sketch → "Re:ZERO" at 54%).
+  const minSingle = MIN_SIMILARITY_SINGLE;
+  const groups = rankVisualGroups(tagged, minSingle, MIN_SIMILARITY_CONSENSUS).slice(0, 3);
   const groupMedia = groups.length > 0 && hasTime(2_000) ? await getMediaByIds(groups.map((g) => g.anilistId)) : new Map();
   for (const group of groups) {
     const media = groupMedia.get(group.anilistId);
@@ -613,7 +615,7 @@ async function identifyVideo(ctx: IdentifyContext): Promise<RankedEntry[]> {
     const corroborated = candidateIds.has(group.anilistId) || hashtagsName(ctx.hashtags, media);
     const confirmed = !coverOnly && (frameCount >= 2 || corroborated);
     // Consensus-only groups (several sub-80% hits from one frame) are noise: don't show them.
-    if (!coverOnly && frameCount === 0) continue;
+    if (frameCount === 0) continue;
     console.log(
       `[identify] Visual: ${media.title.english ?? media.title.romaji} ${pct(best.similarity)} ` +
       `on ${frameCount} frame(s)${corroborated ? ", matches text" : ""} → ${confirmed ? "confirmed" : "single-frame"}`

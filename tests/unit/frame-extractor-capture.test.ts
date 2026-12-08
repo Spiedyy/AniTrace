@@ -9,6 +9,7 @@ import {
   captureVariantsAtTimestamp,
   orderVideoSources,
   planTimestamps,
+  readFromLinkFirst,
 } from "@/lib/frame-extractor";
 
 const ffmpegBin: string = require("ffmpeg-static");
@@ -104,6 +105,14 @@ describe("planTimestamps", () => {
     const ts = planTimestamps(60, []);
     expect(ts.length).toBeGreaterThan(1);
     expect([...ts].sort((a, b) => b - a)).toEqual(ts);
+  });
+});
+
+describe("readFromLinkFirst", () => {
+  it("reads long videos straight from the link on constrained hosts (a 4-min file didn't download in 12 s)", () => {
+    expect(readFromLinkFirst(234, true)).toBe(true);
+    expect(readFromLinkFirst(60, true)).toBe(false);
+    expect(readFromLinkFirst(234, false)).toBe(false);
   });
 });
 

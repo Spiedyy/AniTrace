@@ -544,6 +544,21 @@ describe("browser-fetched post (TikWM blocks the server)", () => {
     expect(data.results).toEqual([]); // the browser's "#akamegakill" was not used
   });
 
+  it("with only the cover image, needs the same 80% as a video frame (no 54% 'Re:ZERO' for a live-action sketch)", async () => {
+    const { url, ip } = nextIds();
+    vi.mocked(fetchTikTokVideo).mockResolvedValue(video());
+    vi.mocked(extractFrames).mockResolvedValue([]);
+    vi.mocked(searchByBuffer).mockResolvedValue(tm(hit(101922, 0.539), hit(101922, 0.52), hit(20613, 0.62)));
+    ani.byId = DEMON_SLAYER_MEDIA;
+    const weak = await (await identify({ url }, ip)).json();
+    expect(weak.results).toEqual([]);
+
+    const { url: url2, ip: ip2 } = nextIds();
+    vi.mocked(searchByBuffer).mockResolvedValue(tm(hit(101922, 0.86)));
+    const strong = await (await identify({ url: url2 }, ip2)).json();
+    expect(strong.results.map((r: { malId: number }) => r.malId)).toEqual([38000]);
+  });
+
   it("with no video frames, checks and asks the AI with the cover image", async () => {
     const { url, ip } = nextIds();
     vi.spyOn(console, "warn").mockImplementation(() => {});

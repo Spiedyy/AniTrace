@@ -9,8 +9,27 @@ import { lookupCompactTitle, setTitleIndexForTests } from "@/lib/title-index";
 import { resolveCandidates } from "@/lib/identify/resolve";
 import { searchMediaBatch } from "@/lib/anilist";
 
+/** AniList titles for the fixture ids (the index only stores compact titles). */
+const TITLES: Record<number, string> = {
+  101921: "Kaguya-sama wa Kokurasetai",
+  112641: "Kaguya-sama wa Kokurasetai 2",
+  99698: "Ousama Game The Animation",
+  101280: "Tensei Shitara Slime Datta Ken",
+  180000: "The Exiled Heavy Knight Knows How to Game the System",
+  166381: "Rimuru Sunshine in the Slime",
+  3000: "Miyuki",
+  180001: "Waluolan Xiao Zhen",
+};
+const SYNONYMS: Record<number, string[]> = { 180001: ["Valoran Town"] };
+
 function media(id: number) {
-  return { id, idMal: id + 1000, title: { romaji: `anime ${id}`, english: null, native: "" }, isAdult: false };
+  return {
+    id,
+    idMal: id + 1000,
+    title: { romaji: TITLES[id] ?? `anime ${id}`, english: null, native: "" },
+    synonyms: SYNONYMS[id] ?? [],
+    isAdult: false,
+  };
 }
 
 const FIXTURE: [number, number, string][] = [
@@ -21,6 +40,7 @@ const FIXTURE: [number, number, string][] = [
   [180000, 59741, "theexiledheavyknightknowshowtogamethesystem"],
   [166381, 55720, "rimurusunshineintheslime"],
   [3000, 1496, "miyuki"],
+  [180001, 56771, "waluolanxiaozhen|valorantown"],
 ];
 
 describe("title index lookup", () => {
@@ -72,6 +92,26 @@ describe("resolveCandidates with the index", () => {
     );
     expect(out.map((r) => r.media.id)).toEqual([101921]);
     expect(searchMediaBatch).not.toHaveBeenCalled(); // unknown tag → no AniList guessing
+  });
+
+  it("drops an index hit where the hashtag ends mid-word in the title (#valorant → 'Valoran Town')", async () => {
+    expect(lookupCompactTitle("valorant")?.[0]).toMatchObject({ malId: 56771, score: 2 }); // the index alone can't tell
+    const out = await resolveCandidates(
+      [{ text: "valorant", hashtag: "valorant", source: "hashtag", priority: 0 }],
+      new Set()
+    );
+    expect(out).toEqual([]);
+  });
+
+  it("keeps index hits that end at a word boundary", async () => {
+    const out = await resolveCandidates(
+      [
+        { text: "ousamagame", hashtag: "ousamagame", source: "hashtag", priority: 0 },
+        { text: "exiledheavyknight", hashtag: "exiledheavyknight", source: "hashtag", priority: 0 },
+      ],
+      new Set()
+    );
+    expect(out.map((r) => r.media.id)).toEqual([99698, 180000]);
   });
 
   it("still searches AniList for comment titles the index doesn't know exactly", async () => {
