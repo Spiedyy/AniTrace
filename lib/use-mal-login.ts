@@ -30,7 +30,9 @@ export function useMalLogin(onLoginSuccess: () => void): () => void {
     );
 
     if (!popup || popup.closed) {
-      // Popup blocked — fall back to full-page redirect
+      // Popup blocked — fall back to full-page redirect. /api/auth/mal is a route
+      // handler that redirects to MAL, so it needs a real navigation, not router.push.
+      // eslint-disable-next-line @next/next/no-location-assign-relative-destination
       window.location.href = "/api/auth/mal";
       return;
     }
@@ -67,6 +69,8 @@ export function useMalLogin(onLoginSuccess: () => void): () => void {
       } catch {
         cleanup();
         popup.close();
+        // Route handler → needs a real navigation (see above).
+        // eslint-disable-next-line @next/next/no-location-assign-relative-destination
         window.location.href = "/api/auth/mal";
       }
     })();
